@@ -107,7 +107,9 @@ describe("acquireUseRelease diagrams", () => {
   it("railway keeps a scoped acquireRelease release out of the step sequence", async () => {
     const out = renderRailwayMermaid(await analyzeScoped())
     expect(isAscending(order(out, ["pool.connect", "pool.query"]))).toBe(true)
-    expect(out).not.toContain("pool.release")
+    // Not a step on the rail: a dotted finalizer branch off the acquire.
+    expect(out).not.toMatch(/-->\|ok\| \w+\["pool\.release"\]/)
+    expect(out).toMatch(/-\.->\|release\| \w+\["pool\.release"\]/)
   })
 
   it("mermaid hangs a scoped release off the resource as a deferred edge", async () => {

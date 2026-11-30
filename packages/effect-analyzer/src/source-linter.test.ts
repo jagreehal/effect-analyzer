@@ -74,6 +74,510 @@ describe("source-linter: mutable-in-concurrent", () => {
   })
 })
 
+describe("source-linter: ref-flag-not-restored", () => {
+  const only = (code: string) => lintSourceCode(code).issues.filter((i) => i.rule === "ref-flag-not-restored")
+
+  it("flags a flag reset only at the end of the happy path", () => {
+    const issues = only(
+      `import { Effect, Ref } from 'effect';
+       declare const upload: Effect.Effect<void, Error>;
+       export const p = (busy: Ref.Ref<boolean>) => Effect.gen(function* () {
+         yield* Ref.set(busy, true);
+         yield* upload;
+         yield* Ref.set(busy, false);
+       });`
+    )
+    expect(issues.length).toBe(1)
+    expect(issues[0]?.location?.line).toBe(4)
+  })
+
+  it("does NOT flag when Effect.ensuring wraps the program", () => {
+    expect(only(
+      `import { Effect, Ref } from 'effect';
+       declare const upload: Effect.Effect<void, Error>;
+       declare const busy: Ref.Ref<boolean>;
+       export const p = Effect.gen(function* () {
+         yield* Ref.set(busy, true);
+         yield* upload;
+         yield* Ref.set(busy, false);
+       }).pipe(Effect.ensuring(Ref.set(busy, false)));`
+    )).toEqual([])
+  })
+
+  it("does NOT flag adjacent sets with no effect between", () => {
+    expect(only(
+      `import { Effect, Ref } from 'effect';
+       declare const busy: Ref.Ref<boolean>;
+       export const p = Effect.gen(function* () {
+         yield* Ref.set(busy, true);
+         yield* Ref.set(busy, false);
+       });`
+    )).toEqual([])
+  })
+})
+
+describe("source-linter: ref-flag-not-restored (exits and Effect.fn)", () => {
+  const only = (code: string) => lintSourceCode(code).issues.filter((i) => i.rule === "ref-flag-not-restored")
+
+  it("flags an early return between the set and the reset", () => {
+    const issues = only(
+      `import { Effect, Ref } from 'effect';
+       declare const url: string | undefined;
+       export const p = (busy: Ref.Ref<boolean>) => Effect.gen(function* () {
+         yield* Ref.set(busy, true);
+         if (!url) return;
+         yield* Ref.set(busy, false);
+       });`
+    )
+    expect(issues.length).toBe(1)
+    expect(issues[0]?.message).toContain("early return at line 5")
+  })
+
+  it("checks Effect.fn(\"name\")(function* ...) bodies", () => {
+    expect(
+      only(
+        `import { Effect, Ref } from 'effect';
+       declare const upload: Effect.Effect<void, Error>;
+       declare const busy: Ref.Ref<boolean>;
+       export const p = Effect.fn("p")(function* () {
+         yield* Ref.set(busy, true);
+         yield* upload;
+         yield* Ref.set(busy, false);
+       });`
+      ).length
+    ).toBe(1)
+  })
+})
+
+describe("source-linter: ref-flag-not-restored (finalizer must restore the same Ref)", () => {
+  const only = (code: string) => lintSourceCode(code).issues.filter((i) => i.rule === "ref-flag-not-restored")
+  const program = (wrapper: string) =>
+    `import { Effect, Ref } from 'effect';
+     declare const upload: Effect.Effect<void, Error>;
+     declare const busy: Ref.Ref<boolean>;
+     declare const other: Ref.Ref<boolean>;
+     export const p = Effect.gen(function* () {
+       yield* Ref.set(busy, true);
+       yield* upload;
+       yield* Ref.set(busy, false);
+     }).pipe(${wrapper});`
+
+  it("still flags when the only finalizer is unrelated cleanup", () => {
+    expect(only(program("Effect.ensuring(Effect.log('done'))")).length).toBe(1)
+    expect(only(program("Effect.ensuring(Ref.set(other, false))")).length).toBe(1)
+  })
+
+  it("does NOT flag when the finalizer resets the same Ref", () => {
+    expect(only(program("Effect.ensuring(Ref.set(busy, false))"))).toEqual([])
+    expect(only(program("Effect.onExit(() => Ref.set(busy, false))"))).toEqual([])
+  })
+
+  it("does not count the guarded effect of a data-first finalizer as cleanup", () => {
+    expect(
+      only(
+        `import { Effect, Ref } from 'effect';
+       declare const upload: Effect.Effect<void, Error>;
+       declare const busy: Ref.Ref<boolean>;
+       export const p = Effect.ensuring(
+         Effect.gen(function* () {
+           yield* Ref.set(busy, true);
+           yield* upload;
+           yield* Ref.set(busy, false);
+         }),
+         Effect.log('done'),
+       );`
+      ).length
+    ).toBe(1)
+  })
+})
+
+describe("source-linter: ref-flag-not-restored (cleanup must guard the exits)", () => {
+  const only = (code: string) => lintSourceCode(code).issues.filter((i) => i.rule === "ref-flag-not-restored")
+  const head = `import { Effect, Ref } from 'effect';
+     declare const upload: Effect.Effect<void, Error>;
+     declare const prepare: Effect.Effect<void, Error>;
+     declare const url: string | undefined;
+     declare const busy: Ref.Ref<boolean>;`
+
+  it("ignores cleanup that guards an earlier step, before the flag is set", () => {
+    expect(
+      only(`${head}
+       export const p = Effect.gen(function* () {
+         yield* prepare.pipe(Effect.ensuring(Ref.set(busy, false)));
+         yield* Ref.set(busy, true);
+         yield* upload;
+         yield* Ref.set(busy, false);
+       });`).length
+    ).toBe(1)
+  })
+
+  it("accepts cleanup applied to every failing step between the set and the reset", () => {
+    expect(only(`${head}
+       export const p = Effect.gen(function* () {
+         yield* Ref.set(busy, true);
+         yield* upload.pipe(Effect.ensuring(Ref.set(busy, false)));
+         yield* Ref.set(busy, false);
+       });`)).toEqual([])
+  })
+
+  it("does not let onError cover a successful early return", () => {
+    const program = (finalizer: string) =>
+      `${head}
+       export const p = Effect.gen(function* () {
+         yield* Ref.set(busy, true);
+         if (!url) return;
+         yield* upload;
+         yield* Ref.set(busy, false);
+       }).pipe(${finalizer});`
+    expect(only(program("Effect.onError(() => Ref.set(busy, false))")).length).toBe(1)
+    expect(only(program("Effect.ensuring(Ref.set(busy, false))"))).toEqual([])
+  })
+
+  it("lets onError cover failures when there is no early return", () => {
+    expect(only(`${head}
+       export const p = Effect.gen(function* () {
+         yield* Ref.set(busy, true);
+         yield* upload;
+         yield* Ref.set(busy, false);
+       }).pipe(Effect.onError(() => Ref.set(busy, false)));`)).toEqual([])
+  })
+})
+
+describe("source-linter: ref-flag-not-restored (acquisition is not protected)", () => {
+  const only = (code: string) => lintSourceCode(code).issues.filter((i) => i.rule === "ref-flag-not-restored")
+  const head = `import { Effect, Ref } from 'effect';
+     declare const connect: Effect.Effect<void, Error>;
+     declare const busy: Ref.Ref<boolean>;`
+  const acquire = `Effect.gen(function* () {
+           yield* Ref.set(busy, true);
+           yield* connect;
+           yield* Ref.set(busy, false);
+         })`
+
+  it("flags a flag set inside acquireRelease's acquisition", () => {
+    expect(
+      only(`${head}
+       export const p = Effect.acquireRelease(${acquire}, () => Ref.set(busy, false));`).length
+    ).toBe(1)
+  })
+
+  it("flags a flag set inside acquireUseRelease's acquisition but not inside its use", () => {
+    expect(
+      only(`${head}
+       export const p = Effect.acquireUseRelease(${acquire}, () => Effect.void, () => Ref.set(busy, false));`).length
+    ).toBe(1)
+    expect(only(`${head}
+       export const p = Effect.acquireUseRelease(Effect.void, () => ${acquire}, () => Ref.set(busy, false));`)).toEqual(
+      []
+    )
+  })
+
+  it("accepts a yielded addFinalizer registered before the failing steps, not after", () => {
+    const program = (before: string, after: string) =>
+      `${head}
+       export const p = Effect.gen(function* () {
+         ${before}
+         yield* Ref.set(busy, true);
+         yield* connect;
+         ${after}
+         yield* Ref.set(busy, false);
+       });`
+    const finalizer = "yield* Effect.addFinalizer(() => Ref.set(busy, false));"
+    expect(only(program(finalizer, ""))).toEqual([])
+    expect(only(program("", finalizer)).length).toBe(1)
+  })
+})
+
+describe("source-linter: ref-flag-not-restored (registration and restored value)", () => {
+  const only = (code: string) => lintSourceCode(code).issues.filter((i) => i.rule === "ref-flag-not-restored")
+  const program = (register: string, finalizer = "") =>
+    `import { Effect, Ref } from 'effect';
+     declare const busy: Ref.Ref<boolean>;
+     declare const installCleanup: boolean;
+     declare const upload: Effect.Effect<void, Error>;
+     export const p = Effect.gen(function* () {
+       ${register}
+       yield* Ref.set(busy, true);
+       yield* upload;
+       yield* Ref.set(busy, false);
+     })${finalizer};`
+  const add = "Effect.addFinalizer(() => Ref.set(busy, false))"
+
+  it("does not count a registration a ternary or ?? can skip", () => {
+    expect(only(program(`installCleanup ? yield* ${add} : undefined;`)).length).toBe(1)
+    expect(only(program(`const r = installCleanup ?? (yield* ${add});`)).length).toBe(1)
+  })
+
+  it("counts an unconditional registration bound to a name", () => {
+    expect(only(program(`const registered = yield* ${add};`))).toEqual([])
+  })
+
+  it("accepts a data-last reset to the success-path value, not another value", () => {
+    expect(only(program("", ".pipe(Effect.ensuring(busy.pipe(Ref.set(false))))"))).toEqual([])
+    expect(only(program("", ".pipe(Effect.ensuring(busy.pipe(Ref.set(true))))")).length).toBe(1)
+  })
+})
+
+describe("source-linter: ref-flag-not-restored (cleanup must run the reset)", () => {
+  const only = (code: string) => lintSourceCode(code).issues.filter((i) => i.rule === "ref-flag-not-restored")
+  const program = (finalizer: string) =>
+    `import { Effect, Ref } from 'effect';
+     declare const busy: Ref.Ref<boolean>;
+     declare const done: boolean;
+     declare const upload: Effect.Effect<void, Error>;
+     export const p = Effect.gen(function* () {
+       yield* Ref.set(busy, true);
+       yield* upload;
+       yield* Ref.set(busy, false);
+     }).pipe(${finalizer});`
+
+  it("accepts a gen cleanup that yields the reset unconditionally, and callbacks that return it", () => {
+    expect(
+      only(
+        program("Effect.ensuring(Effect.gen(function* () { yield* Effect.log('x'); yield* Ref.set(busy, false); }))")
+      )
+    ).toEqual([])
+    expect(only(program("Effect.onExit(() => { return Ref.set(busy, false) })"))).toEqual([])
+    expect(only(program("Effect.onExit(() => (Ref.set(busy, false)))"))).toEqual([])
+  })
+
+  it("rejects a gen cleanup that can fail before the reset", () => {
+    expect(
+      only(program("Effect.ensuring(Effect.gen(function* () { yield* upload; yield* Ref.set(busy, false); }))")).length
+    ).toBe(1)
+    expect(
+      only(
+        program(
+          "Effect.ensuring(Effect.gen(function* () { if (done) throw new Error('x'); yield* Ref.set(busy, false); }))"
+        )
+      ).length
+    ).toBe(1)
+  })
+
+  it("accepts a traced reset, data-last or data-first, also inside a gen cleanup", () => {
+    expect(only(program("Effect.ensuring(Effect.withSpan(Ref.set(busy, false), 'reset'))"))).toEqual([])
+    expect(
+      only(
+        program(
+          "Effect.ensuring(Effect.gen(function* () { yield* Ref.set(busy, false).pipe(Effect.withSpan('reset')); }))"
+        )
+      )
+    ).toEqual([])
+  })
+
+  it("rejects a reset undone later in the cleanup, even conditionally, but not a repeated reset", () => {
+    expect(
+      only(
+        program(
+          "Effect.ensuring(Effect.gen(function* () { yield* Ref.set(busy, false); if (done) yield* Ref.update(busy, (b) => !b); }))"
+        )
+      ).length
+    ).toBe(1)
+    expect(
+      only(
+        program(
+          "Effect.ensuring(Effect.gen(function* () { yield* Ref.set(busy, false); yield* Effect.log('x'); yield* Ref.set(busy, false); }))"
+        )
+      )
+    ).toEqual([])
+  })
+
+  it("rejects a gen cleanup with an early return before the reset", () => {
+    expect(
+      only(program("Effect.ensuring(Effect.gen(function* () { if (done) return; yield* Ref.set(busy, false); }))"))
+        .length
+    ).toBe(1)
+  })
+
+  it("rejects a callback that builds the reset without returning it", () => {
+    expect(only(program("Effect.onExit(() => { Ref.set(busy, false) })")).length).toBe(1)
+  })
+})
+
+describe("source-linter: data-last Ref calls", () => {
+  const rule = (code: string, name: string) => lintSourceCode(code).issues.filter((i) => i.rule === name)
+  const head = `import { Effect, Ref, pipe } from 'effect';
+     declare const upload: Effect.Effect<void, Error>;
+     declare const busy: Ref.Ref<boolean>;`
+
+  it("flags a stuck flag written with busy.pipe(Ref.set(...)), pipe(...) or a curried call", () => {
+    for (
+      const [on, off] of [
+        ["busy.pipe(Ref.set(true))", "busy.pipe(Ref.set(false))"],
+        ["pipe(busy, Ref.set(true))", "pipe(busy, Ref.set(false))"],
+        ["Ref.set(true)(busy)", "Ref.set(false)(busy)"]
+      ]
+    ) {
+      const issues = rule(
+        `${head}
+         export const p = Effect.gen(function* () {
+           yield* ${on};
+           yield* upload;
+           yield* ${off};
+         });`,
+        "ref-flag-not-restored"
+      )
+      expect(issues.length, on).toBe(1)
+      expect(issues[0]?.message).toContain("Ref busy is set to true")
+    }
+  })
+
+  it("flags check-then-act through a data-last read and write", () => {
+    expect(
+      rule(
+        `${head}
+       export const p = Effect.gen(function* () {
+         const already = yield* busy.pipe(Ref.get);
+         if (already) return;
+         yield* upload;
+         yield* busy.pipe(Ref.set(true));
+       });`,
+        "ref-check-then-act"
+      ).length
+    ).toBe(1)
+  })
+
+  it("accepts a data-last reset in Effect.ensuring", () => {
+    expect(rule(
+      `${head}
+       export const p = Effect.gen(function* () {
+         yield* busy.pipe(Ref.set(true));
+         yield* upload;
+         yield* busy.pipe(Ref.set(false));
+       }).pipe(Effect.ensuring(busy.pipe(Ref.set(false))));`,
+      "ref-flag-not-restored"
+    )).toEqual([])
+  })
+})
+
+describe("source-linter: ref-check-then-act", () => {
+  const only = (code: string) => lintSourceCode(code).issues.filter((i) => i.rule === "ref-check-then-act")
+
+  it("flags get, then an effect, then set on the same Ref", () => {
+    expect(
+      only(
+        `import { Effect, Ref } from 'effect';
+       declare const charge: Effect.Effect<void>;
+       export const p = (paid: Ref.Ref<boolean>) => Effect.gen(function* () {
+         const already = yield* Ref.get(paid);
+         if (already) return;
+         yield* charge;
+         yield* Ref.set(paid, true);
+       });`
+      ).length
+    ).toBe(1)
+  })
+
+  it("treats withPermits(n) as exclusive only when n covers the semaphore's capacity", () => {
+    const program = (capacity: number, permits: string) =>
+      `import { Effect, Ref, Semaphore } from 'effect';
+       declare const charge: Effect.Effect<void>;
+       declare const paid: Ref.Ref<boolean>;
+       export const make = Effect.gen(function* () {
+         const sem = yield* Semaphore.make(${capacity});
+         return Effect.gen(function* () {
+           const already = yield* Ref.get(paid);
+           if (already) return;
+           yield* charge;
+           yield* Ref.set(paid, true);
+         }).pipe(sem.${permits});
+       });`
+    expect(only(program(1, "withPermits(1)"))).toEqual([])
+    expect(only(program(1, "withPermit"))).toEqual([])
+    expect(only(program(2, "withPermits(2)"))).toEqual([])
+    expect(only(program(2, "withPermits(1)")).length).toBe(1)
+    expect(only(program(3, "withPermit")).length).toBe(1)
+  })
+
+  it("does NOT flag a gen piped through withPermits(1), method or function pipe", () => {
+    const body = `Effect.gen(function* () {
+         const already = yield* Ref.get(paid);
+         if (already) return;
+         yield* charge;
+         yield* Ref.set(paid, true);
+       })`
+    const head = `import { Effect, Ref, pipe } from 'effect';
+       declare const charge: Effect.Effect<void>;
+       declare const paid: Ref.Ref<boolean>;
+       declare const mutex: { withPermits: (n: number) => <A, E, R>(e: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R> };`
+    expect(only(`${head} export const p = ${body}.pipe(mutex.withPermits(1));`)).toEqual([])
+    expect(only(`${head} export const p = pipe(${body}, mutex.withPermits(1));`)).toEqual([])
+  })
+
+  it("does NOT flag a section serialized with withPermits(1), or an atomic Ref.update", () => {
+    expect(only(
+      `import { Effect, Ref } from 'effect';
+       declare const charge: Effect.Effect<void>;
+       declare const mutex: { withPermits: (n: number) => <A, E, R>(e: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R> };
+       export const p = (paid: Ref.Ref<boolean>) => mutex.withPermits(1)(Effect.gen(function* () {
+         const already = yield* Ref.get(paid);
+         if (already) return;
+         yield* charge;
+         yield* Ref.set(paid, true);
+       }));
+       export const q = (n: Ref.Ref<number>) => Effect.gen(function* () {
+         const v = yield* Ref.get(n);
+         yield* charge;
+         yield* Ref.update(n, (latest) => latest + 1);
+       });`
+    )).toEqual([])
+  })
+
+  it("does NOT count an early return or an Effect.sync step as a gap", () => {
+    expect(only(
+      `import { Effect, Ref, Deferred } from 'effect';
+       declare const done: Deferred.Deferred<void>;
+       export const p = (started: Ref.Ref<boolean>) => Effect.gen(function* () {
+         const already = yield* Ref.get(started);
+         if (already) { return yield* Deferred.await(done); }
+         const v = yield* Effect.sync(() => 1);
+         yield* Ref.set(started, true);
+         return v;
+       });`
+    )).toEqual([])
+  })
+
+  it("does NOT pair a returned read with a later write", () => {
+    expect(only(
+      `import { Effect, Ref } from 'effect';
+       declare const fetchNext: Effect.Effect<number>;
+       declare const readOnly: boolean;
+       export const p = (count: Ref.Ref<number>) => Effect.gen(function* () {
+         if (readOnly) return yield* Ref.get(count);
+         const next = yield* fetchNext;
+         yield* Ref.set(count, next);
+         return next;
+       });`
+    )).toEqual([])
+  })
+
+  it("does NOT pair a read in a nested gen with a write in the outer gen", () => {
+    expect(only(
+      `import { Effect, Ref } from 'effect';
+       declare const charge: Effect.Effect<void>;
+       export const p = (flag: Ref.Ref<boolean>) => Effect.gen(function* () {
+         const isOn = Effect.gen(function* () { return yield* Ref.get(flag); });
+         yield* charge;
+         yield* Ref.set(flag, true);
+         return isOn;
+       });`
+    )).toEqual([])
+  })
+
+  it("does NOT flag Ref.modify or a write with no effect between", () => {
+    expect(only(
+      `import { Effect, Ref } from 'effect';
+       declare const charge: Effect.Effect<void>;
+       export const p = (paid: Ref.Ref<boolean>, n: Ref.Ref<number>) => Effect.gen(function* () {
+         const v = yield* Ref.get(n);
+         yield* Ref.set(n, v + 1);
+         const first = yield* Ref.modify(paid, (p) => [!p, true] as const);
+         if (first) yield* charge;
+       });`
+    )).toEqual([])
+  })
+})
+
 describe("source-linter: runPromise-then-chain", () => {
   it("flags .then on Effect.runPromise", () => {
     const { issues } = lintSourceCode(

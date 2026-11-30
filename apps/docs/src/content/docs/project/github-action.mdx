@@ -23,6 +23,9 @@ One comment, updated in place on every push:
   (`+2 steps, error-handler removed ⚠️`), and steps / error types / complexity before → after.
 - **Checks** — structural regressions, new lint findings, new error types, complexity.
 - **Railway diagram** per changed program, rendered by GitHub and open by default.
+- **State leads**: each `Ref` the PR reads or writes, with its writers and readers across the
+  repository and any `ref-*` rule or sibling-parity hint. You check the exits and writers the
+  diff does not show. JSON output carries them as `stateLeads`.
 - **Prompt for AI agents** — every regression and finding with file and line, ready to
   paste into Claude Code, Cursor or Copilot.
 

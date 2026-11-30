@@ -65,6 +65,31 @@ When the step has no typed error to draw, the branch starts from the step itself
 
 You get the same branch from the data-first form (`Effect.tapError(bank.charge, f)`) and from a callback passed by reference (`Effect.tapError(store.release)`).
 
+## Finalizers and Interruption
+
+Every `yield*` is a point where the fiber can be interrupted or fail. What runs then is the program's cleanup, so the railway draws it. `Effect.ensuring`, `Effect.onExit`, `Effect.onInterrupt`, and the release of a scoped `acquireRelease` each appear as a dotted branch, labelled with the combinator, off the step they guard. They are never drawn as steps. Steps inside `Effect.uninterruptible` or `uninterruptibleMask` stay on the rail and get the `uninterruptible` class (a thick dashed border): interruption waits for them.
+
+```ts
+export const checkout = Effect.gen(function* () {
+  yield* store.reserve.pipe(Effect.onInterrupt(() => store.release))
+  yield* Effect.uninterruptible(bank.charge)
+  yield* store.notify
+}).pipe(Effect.ensuring(Ref.set(busy, false)))
+```
+
+```mermaid
+flowchart LR
+  A["store.reserve"] -->|ok| B["bank.charge"]
+  B -->|ok| C["store.notify"]
+  C -->|ok| Done((Success))
+  A -.->|onInterrupt| AF0["store.release"]
+  C -.->|ensuring| CF0["set"]
+  classDef uninterruptible stroke-width:3px,stroke-dasharray:6 3
+  class B uninterruptible
+```
+
+A busy flag with no `ensuring` branch is what the `ref-flag-not-restored` rule reports.
+
 ## When Auto Mode Selects Railway
 
 Auto mode picks the railway diagram as the baseline when your program has:

@@ -610,7 +610,7 @@ const sch: Schedule<number, string, never> = undefined!;
 const c: Cause<string> = undefined!;
 `
       )
-      const checker = project.getTypeChecker()
+      project.getTypeChecker()
 
       const sDecl = file.getVariableDeclaration("s")
       const lDecl = file.getVariableDeclaration("l")
@@ -644,8 +644,6 @@ const c: Cause<string> = undefined!;
 
       expect(causeSig).toBeDefined()
       expect(causeSig?.errorType).toBe("string")
-
-      void checker
     })
   })
 

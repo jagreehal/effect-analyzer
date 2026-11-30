@@ -40,10 +40,12 @@ import {
   exitCodeFor,
   type LintFinding,
   runSourceLintScan,
-  toSarif
+  toSarif,
+  walk
 } from "./lint-session"
 import { analyzePerformance, renderPerformanceJson, renderPerformanceReport } from "./performance-antipatterns"
 import { analyzeProject } from "./project-analyzer"
+import { buildRefMapFromPaths, renderRefMapJson, renderRefMapMarkdown } from "./ref-map"
 import {
   buildRuleIndex,
   explainRule,
@@ -335,6 +337,21 @@ export const runReportsMode = (
         markdown: renderCouplingReport
       })
     }
+  })
+
+/**
+ * Ref map: every reader and writer of each Ref under a path, and the writers
+ * that skip a companion call their siblings make.
+ */
+export const runRefMapMode = (
+  pathArg: string | undefined,
+  options: CLIOptions
+): Effect.Effect<void, CliError> =>
+  Effect.gen(function*() {
+    const targetPath = resolve(pathArg ?? ".")
+    const files = yield* cliTry(() => walk(targetPath))
+    const map = yield* cliTry(async () => buildRefMapFromPaths(files, process.cwd()))
+    yield* writeAnalyzerOutput(map, options, { json: renderRefMapJson, markdown: renderRefMapMarkdown })
   })
 
 /**

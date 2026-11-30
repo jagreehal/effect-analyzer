@@ -139,6 +139,27 @@ yield* Effect.all(
 );`
     }
   },
+  "ref-flag-not-restored": {
+    docsUrl: `${D}/resource-management/introduction/`,
+    example: {
+      bad: `yield* Ref.set(busy, true);
+const url = yield* getUploadUrl; // fails → busy stays true
+yield* Ref.set(busy, false);`,
+      good: `yield* Ref.set(busy, true);
+yield* getUploadUrl.pipe(Effect.ensuring(Ref.set(busy, false)));`
+    }
+  },
+  "ref-check-then-act": {
+    docsUrl: `${D}/state-management/ref/`,
+    example: {
+      bad: `const paid = yield* Ref.get(paidRef);
+if (paid) return;
+yield* charge; // a second caller passes the check too
+yield* Ref.set(paidRef, true);`,
+      good: `const first = yield* Ref.modify(paidRef, (paid) => [!paid, true]);
+if (first) yield* charge;`
+    }
+  },
   "forEach-without-concurrency": {
     docsUrl: `${D}/concurrency/basic-concurrency/`,
     example: {

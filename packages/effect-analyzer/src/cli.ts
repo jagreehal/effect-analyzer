@@ -16,7 +16,7 @@ import { runAnalysis } from "./cli-mode-analysis"
 import { runApiDocsMode, runJsonSchemaMode, runOpenApiRuntime } from "./cli-mode-api"
 import { runDiffMode, runExtraAnalyzers, runMigration } from "./cli-mode-extras"
 import { runCoverageAuditCli, runProjectMode } from "./cli-mode-project"
-import { runLintSourceMode, runReportsMode, runRulesMode } from "./cli-mode-reports"
+import { runLintSourceMode, runRefMapMode, runReportsMode, runRulesMode } from "./cli-mode-reports"
 import { runReviewCommand } from "./cli-mode-review"
 import { runStatechartMode } from "./cli-mode-statechart"
 import { type CLIOptions, parseArgs } from "./cli-options"
@@ -140,6 +140,7 @@ const main = Effect.gen(function*() {
     options.agentReport ||
     options.errorChannel ||
     options.serviceHealth ||
+    options.refMap ||
     options.performance ||
     options.coupling ||
     options.improve ||
@@ -162,6 +163,11 @@ const main = Effect.gen(function*() {
 
   if (options.lintSource) {
     yield* runLintSourceMode(pathArg, options)
+    return Exit.succeed(undefined)
+  }
+
+  if (options.refMap) {
+    yield* runRefMapMode(pathArg, options)
     return Exit.succeed(undefined)
   }
 

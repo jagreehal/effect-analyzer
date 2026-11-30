@@ -75,6 +75,7 @@ import type {
   StaticEffectProgram,
   StaticFlowNode,
   StaticGeneratorNode,
+  StaticInterruptionNode,
   StaticLayerNode,
   StaticLoopNode,
   StaticOpaqueNode,
@@ -2103,6 +2104,21 @@ const applyOuterPipeTransformsToGen = (
     let current: ReadonlyArray<StaticFlowNode> = genChildren
 
     for (const arg of transformArgs) {
+      // Uncalled `Effect.uninterruptible` / `Effect.interruptible` wraps everything
+      // before it in an interruption region instead of being dropped.
+      const region = /^Effect\.(uninterruptible|interruptible)$/.exec(arg.getText().trim())
+      if (region) {
+        stats.interruptionCount++
+        const node: StaticInterruptionNode = {
+          id: generateId(),
+          type: "interruption",
+          interruptionType: region[1] as "uninterruptible" | "interruptible",
+          source: wrapChildren(current),
+          location: extractLocation(arg, filePath, opts.includeLocations ?? false)
+        }
+        current = [{ ...node, displayName: computeDisplayName(node), semanticRole: computeSemanticRole(node) }]
+        continue
+      }
       if (arg.getKind() !== SyntaxKind.CallExpression) continue
       const argCall = arg as CallExpression
       const argExpr = argCall.getExpression()
