@@ -46,6 +46,9 @@ Commands (a drop-in replacement for the effect-tsgo CLI):
                              --fail-on-regression   Exit 1 when merge risk is high
                              --include-tests        Also review *.test.ts / *.spec.ts files
                              --diagrams <mode>      Railway diagrams: open (default) | collapsed
+  mcp                      Serve the analyzer to coding agents over MCP (stdio): read-only
+                           tools (analyze, review, lint, ref_map, explain_rule) and the
+                           effect-analyze skill over the Skills extension
   setup                    Guided @effect/tsgo setup (forwarded)
   config                   Interactive diagnostic severity picker (forwarded)
   patch | unpatch          Manage the patched TypeScript/Oxlint binaries (forwarded)

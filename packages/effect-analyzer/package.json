@@ -67,6 +67,7 @@
     "clean": "rm -rf dist",
     "quality": "pnpm type-check && pnpm test && pnpm lint",
     "effect:fetch": "tsx scripts/fetch-effect-repo.ts",
+    "sync:skills": "node scripts/sync-skills.mjs",
     "prepare": "effect-tsgo patch --no-typescript --oxlint",
     "mutation": "stryker run",
     "mutation:incremental": "stryker run --incremental",
@@ -110,10 +111,13 @@
     "typescript": "7.0.2"
   },
   "optionalDependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
     "vscode-languageserver": "^11.0.2",
-    "vscode-languageserver-textdocument": "^1.0.16"
+    "vscode-languageserver-textdocument": "^1.0.16",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "^2.4.0",
     "@stryker-mutator/core": "10.1.1",
     "@stryker-mutator/vitest-runner": "10.1.1",
     "@total-typescript/ts-reset": "^0.6.1",

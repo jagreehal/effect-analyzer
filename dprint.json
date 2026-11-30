@@ -37,7 +37,9 @@
     "packages/effect-analyzer/src/__fixtures__/**",
     "apps/docs/samples/**",
     "examples/migrate-one-file/before.ts",
-    "**/*.effect-analysis.md"
+    "**/*.effect-analysis.md",
+    // Written by scripts/sync-skills.mjs; formatting it would make every sync a diff.
+    "**/*.generated.ts"
   ],
   "plugins": [
     "https://plugins.dprint.dev/typescript-0.93.4.wasm",
