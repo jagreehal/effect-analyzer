@@ -180,6 +180,44 @@ The first two steps fail the build and give your agent something to fix. The thi
 either way and puts the shape change in the job summary, where you read it before
 approving.
 
+## Connect over MCP
+
+`effect-analyze mcp` serves the analyzer to a coding agent over stdio. Add it to Claude Code:
+
+```bash
+claude mcp add effect-analyzer -- npx -y -p effect-analyzer effect-analyze mcp
+```
+
+Or to any client's MCP config:
+
+```json
+{
+  "mcpServers": {
+    "effect-analyzer": {
+      "command": "npx",
+      "args": ["-y", "-p", "effect-analyzer", "effect-analyze", "mcp"]
+    }
+  }
+}
+```
+
+The agent gets five read-only tools, each a wrapper around a command on this page:
+
+| Tool | What it returns |
+|---|---|
+| `analyze` | One file's programs as a summary, a plain-language walk, the IR, or a Mermaid diagram |
+| `review` | The `review` report for a git change, state leads included, as markdown or JSON |
+| `lint` | Source rule findings for a file or directory, with `typeAware` for the Effect language service |
+| `ref_map` | Each Ref's readers and writers, and writers that skip a companion call |
+| `explain_rule` | One rule's rationale and bad/good example |
+
+The server also publishes the `effect-analyze` skill over the Skills extension, so the agent loads
+the review and state-bug method from the server it already uses. The skill updates with each
+release.
+
+The server speaks MCP 2026-07-28 and still answers clients on the 2025 handshake. It reads the
+paths you name, relative to the directory the client starts it in, and writes nothing.
+
 ## What this does not do
 
 The analyzer reads source. It sees the retry policy you wrote, not how often that policy

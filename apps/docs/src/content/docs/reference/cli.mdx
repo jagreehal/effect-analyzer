@@ -116,6 +116,7 @@ subcommands, the same flags, the same exit codes.
 | Command | Description |
 |---|---|
 | `review` | Review the Effect programs a change touched: structural diff per program, regressions, new lint findings, railway diagrams and a merge-risk verdict, as PR-comment markdown or JSON. What the [GitHub Action](/effect-analyzer/project/github-action/) runs |
+| `mcp` | Serve the analyzer to coding agents over MCP (stdio): read-only `analyze`, `review`, `lint`, `ref_map` and `explain_rule` tools, and the `effect-analyze` skill. See [Connect over MCP](/effect-analyzer/agent-guardrails/#connect-over-mcp) |
 | `diagnostics` | Effect language service diagnostics **plus** the analyzer's own rules, in one stream. Superset of `effect-tsgo diagnostics` |
 | `setup` | Guided `@effect/tsgo` setup (forwarded verbatim) |
 | `config` | Interactive diagnostic severity picker (forwarded verbatim) |

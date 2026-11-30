@@ -11,6 +11,7 @@ import { Console, Effect, Exit, Option } from "effect"
 import * as fs from "node:fs/promises"
 import { basename, resolve } from "path"
 import { isProxiedTsgoCommand, proxyTsgoCommand, runDiagnosticsCommand } from "./cli-diagnostics"
+import { packageVersion } from "./cli-help"
 import { reportLanguageService } from "./cli-language-service"
 import { runAnalysis } from "./cli-mode-analysis"
 import { runApiDocsMode, runJsonSchemaMode, runOpenApiRuntime } from "./cli-mode-api"
@@ -21,6 +22,7 @@ import { runReviewCommand } from "./cli-mode-review"
 import { runStatechartMode } from "./cli-mode-statechart"
 import { type CLIOptions, parseArgs } from "./cli-options"
 import { cliFail, cliTry, displayPath, expandCliPaths, resolveCliPath } from "./cli-support"
+import { startMcpServer } from "./mcp/server"
 import { renderStatechartsMermaid } from "./output/mermaid-statechart"
 import { analyzeProject } from "./project-analyzer"
 import { detectServiceCycles } from "./service-cycles"
@@ -125,6 +127,11 @@ const main = Effect.gen(function*() {
 
   if (subcommand === "review") {
     yield* runReviewCommand(subcommandArgs)
+    return Exit.succeed(undefined)
+  }
+
+  if (subcommand === "mcp") {
+    yield* cliTry(() => startMcpServer(packageVersion()))
     return Exit.succeed(undefined)
   }
 

@@ -12,6 +12,11 @@ branches. Use the CLI as the engine and this skill as the method.
 Run it with `npx effect-analyze` (or the project's package runner). Paths are
 files, directories or quoted globs.
 
+Connected to the `effect-analyzer` MCP server (`effect-analyze mcp`), call its
+tools instead of the CLI: `analyze` (a file's summary, explanation or diagram),
+`review`, `lint`, `ref_map` and `explain_rule` take the same inputs as the
+commands below and return the same output.
+
 | Request                                                      | Section                                                       |
 | ------------------------------------------------------------ | ------------------------------------------------------------- |
 | "what does this program do", "diagram this"                  | [Show a program](#show-a-program)                             |

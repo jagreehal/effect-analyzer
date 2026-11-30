@@ -57,7 +57,7 @@ npx effect-analyze ./src --coverage-audit --quiet \
   --min-audit-source-resolution 98
 ```
 
-## Agent skill
+## Agent skill and MCP server
 
 `skills/effect-analyze` teaches a coding agent to use the CLI as its engine: draw a
 program, review a PR for Effect state bugs (stuck Ref flags, check-then-act across
@@ -67,6 +67,16 @@ them with one tagged state. Install it with:
 ```bash
 npx skills add jagreehal/effect-analyzer --skill effect-analyze
 ```
+
+Or connect the agent to `effect-analyze mcp`. The server gives it read-only `analyze`,
+`review`, `lint`, `ref_map` and `explain_rule` tools and serves the same skill over the
+Skills extension, so the guidance updates with each release:
+
+```bash
+claude mcp add effect-analyzer -- npx -y -p effect-analyzer effect-analyze mcp
+```
+
+See [Connect over MCP](https://jagreehal.github.io/effect-analyzer/agent-guardrails/#connect-over-mcp).
 
 ## Guardrails for Coding Agents
 
