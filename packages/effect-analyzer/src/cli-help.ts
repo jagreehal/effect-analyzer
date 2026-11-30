@@ -155,6 +155,8 @@ Options:
   --agent-report           Generate prioritized improvement backlog for coding agents (JSON + markdown)
   --error-channel          Analyze error channels across a project or a single file (generic errors, unhandled types, missing catchTag) — supports --format json
   --service-health         Analyze service dependency health (unsatisfied, dead services, layer inefficiencies) — supports --format json
+  --ref-map                Map every Ref/SynchronizedRef/SubscriptionRef reader and writer, and flag writers
+                           that skip a companion call every other writer makes (supports --format json)
   --performance            Detect performance anti-patterns (sequential could be parallel, unbounded concurrency, etc.) — supports --format json
   --coupling               Analyze module coupling (fan-in/fan-out; annotate intentional hubs with // effect-analyzer-known-hub or @known-hub JSDoc tag; supports --format json)
   --coupling-transitive    With --coupling: compute fan-in transitively through re-exports (consumer of barrel also counted as consumer of barrel's internal modules)

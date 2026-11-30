@@ -57,6 +57,17 @@ npx effect-analyze ./src --coverage-audit --quiet \
   --min-audit-source-resolution 98
 ```
 
+## Agent skill
+
+`skills/effect-analyze` teaches a coding agent to use the CLI as its engine: draw a
+program, review a PR for Effect state bugs (stuck Ref flags, check-then-act across
+`yield*`, leaked fibers, swallowed errors), find implicit state machines, and replace
+them with one tagged state. Install it with:
+
+```bash
+npx skills add jagreehal/effect-analyzer --skill effect-analyze
+```
+
 ## Guardrails for Coding Agents
 
 Three commands cover the generate-check loop: one gives the agent a backlog to work

@@ -384,7 +384,13 @@ export function analyzeInterruptionCall(
 
     // Method call form: effect.pipe(Effect.interruptible) or effect.interruptible
     const expr = call.getExpression()
-    if (expr.getKind() === SyntaxKind.PropertyAccessExpression) {
+    // `Effect.uninterruptible(x)` names the module, not a receiver.
+    const moduleForm = expr.getKind() === SyntaxKind.PropertyAccessExpression &&
+      (expr as PropertyAccessExpression).getExpression().getText() === "Effect"
+    if (moduleForm && interruptionType === "onInterrupt" && args.length === 1 && args[0]) {
+      // Data-last inside a pipe: the one argument is the handler.
+      handler = yield* deps.analyzeEffectExpression(args[0], sourceFile, filePath, opts, warnings, stats)
+    } else if (expr.getKind() === SyntaxKind.PropertyAccessExpression && !moduleForm) {
       const propAccess = expr as PropertyAccessExpression
       source = yield* deps.analyzeEffectExpression(
         propAccess.getExpression(),

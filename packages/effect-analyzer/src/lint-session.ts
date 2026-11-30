@@ -247,7 +247,8 @@ const toFinding = (filePath: string, issue: LintIssue): LintFinding => {
   }
 }
 
-const walk = async (path: string, depth = 0): Promise<Array<string>> => {
+/** TypeScript files under a path, skipping node_modules, .git, dist and build. */
+export const walk = async (path: string, depth = 0): Promise<Array<string>> => {
   if (depth > 30) return []
   const stat = await fs.stat(path)
   if (stat.isFile()) return TS_EXTENSIONS.has(extname(path)) ? [path] : []

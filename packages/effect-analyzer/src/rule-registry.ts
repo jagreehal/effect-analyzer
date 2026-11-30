@@ -83,6 +83,24 @@ const SOURCE_RULE_DOCS_BASE = [
     example: "let n = 0; yield* Effect.all([Effect.sync(() => n++)])"
   },
   {
+    code: "ref-check-then-act",
+    domain: "source",
+    severity: "warning",
+    title: "Ref Check Then Act",
+    description:
+      "Flags Ref.get followed, after an effect that can suspend, by Ref.set on the same Ref inside Effect.gen or Effect.fn.",
+    example: "const paid = yield* Ref.get(ref); yield* charge; yield* Ref.set(ref, true)"
+  },
+  {
+    code: "ref-flag-not-restored",
+    domain: "source",
+    severity: "warning",
+    title: "Ref Flag Not Restored On Failure",
+    description:
+      "Flags a Ref set to a literal and reset only at the end of the success path, with no cleanup that restores it.",
+    example: "yield* Ref.set(busy, true); yield* upload; yield* Ref.set(busy, false)"
+  },
+  {
     code: "nondeterministic-test-api",
     domain: "source",
     severity: "warning",

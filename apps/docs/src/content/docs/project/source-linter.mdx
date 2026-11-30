@@ -26,6 +26,8 @@ Fifteen rules covering the most common Effect anti-patterns surfaced in [`Effect
 | `live-layer-in-test` | warning | `Live` layer references in test files where test layers are expected |
 | `mutable-in-concurrent` | warning | `let`/`var` mutation inside parallel / fork / race contexts |
 | `nondeterministic-test-api` | warning | `Date.now()` / `new Date()` / `Math.random()` in test code |
+| `ref-check-then-act` | warning | `Ref.get`, then an effect that can suspend, then `Ref.set` on the same Ref outside an exclusive semaphore. A concurrent caller acts on the same stale reading |
+| `ref-flag-not-restored` | warning | A Ref set to a literal and reset only at the end of the success path, with no cleanup that restores it |
 | `promise-api-in-gen` | warning | `Promise.all` / `Promise.race` inside `Effect.gen` |
 | `runPromise-then-chain` | info | `.then` / `.catch` after `Effect.runPromise` |
 | `runSync-on-async` | **error** | `Effect.runSync` on an async-tainted effect — throws at runtime |

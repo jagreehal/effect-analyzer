@@ -149,9 +149,14 @@ export const analyzeResourceCall = (
     } else if (resourceOperation === "ensuring") {
       // Effect.ensuring(effect, cleanup)
       const expr = call.getExpression()
-      if (
-        expr.getKind() === loadTsMorph().SyntaxKind.PropertyAccessExpression
-      ) {
+      const isProperty = expr.getKind() === loadTsMorph().SyntaxKind.PropertyAccessExpression
+      // `Effect.ensuring(...)` names the module, not a source: data-first with two
+      // arguments, data-last (inside a pipe) with one.
+      const moduleForm = isProperty && (expr as PropertyAccessExpression).getExpression().getText() === "Effect"
+      if (moduleForm && args.length === 1 && args[0]) {
+        acquire = { id: generateId(), type: "unknown", reason: "Piped source" }
+        release = yield* deps.analyzeEffectExpression(args[0], sourceFile, filePath, opts, warnings, stats)
+      } else if (isProperty && !moduleForm) {
         const propAccess = expr as PropertyAccessExpression
         const exprSource = propAccess.getExpression()
         acquire = yield* deps.analyzeEffectExpression(

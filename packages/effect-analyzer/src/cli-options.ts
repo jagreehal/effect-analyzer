@@ -138,6 +138,7 @@ export interface CLIOptions {
   readonly agentReport: boolean
   readonly errorChannel: boolean
   readonly serviceHealth: boolean
+  readonly refMap: boolean
   readonly performance: boolean
   readonly improve: boolean
   readonly improveDryRun: boolean
@@ -288,6 +289,7 @@ export function parseArgs(args: ReadonlyArray<string>): {
   let agentReport = false
   let errorChannel = false
   let serviceHealth = false
+  let refMap = false
   let performance = false
   let coupling = false
   let couplingTransitive = false
@@ -629,6 +631,8 @@ export function parseArgs(args: ReadonlyArray<string>): {
       errorChannel = true
     } else if (arg === "--service-health") {
       serviceHealth = true
+    } else if (arg === "--ref-map") {
+      refMap = true
     } else if (arg === "--performance") {
       performance = true
     } else if (arg === "--coupling") {
@@ -802,6 +806,7 @@ export function parseArgs(args: ReadonlyArray<string>): {
     agentReport,
     errorChannel,
     serviceHealth,
+    refMap,
     performance,
     coupling,
     couplingTransitive,

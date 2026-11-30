@@ -17,8 +17,18 @@ export interface RailwayErrorTap {
   readonly label: string
 }
 
+/** Cleanup that runs when the step's scope ends, including on interruption. */
+export interface RailwayFinalizer {
+  /** `ensuring`, `onExit`, `onInterrupt`, or `release` for a scoped acquireRelease. */
+  readonly op: string
+  readonly label: string
+}
+
 export interface RailwayStep {
   readonly label: string
+  /** Runs inside `uninterruptible` / `uninterruptibleMask`: interruption waits for it. */
+  readonly uninterruptible: boolean
+  readonly finalizers: ReadonlyArray<RailwayFinalizer>
   /** A branch returns a plain value: the program can succeed early here. */
   readonly returnsEarly: boolean
   readonly errorTypes: ReadonlyArray<string>
@@ -226,9 +236,48 @@ function asErrorTap(node: StaticFlowNode): RailwayErrorTap | undefined {
   return undefined
 }
 
+const FINALIZER_OPS = new Set(["ensuring", "ensuringWith", "onExit"])
+
+/** `ensuring` / `onExit` / `onInterrupt`: cleanup that hangs off a step rather than being one. */
+function asFinalizer(node: StaticFlowNode): RailwayFinalizer | undefined {
+  if (node.type === "resource" && FINALIZER_OPS.has(node.resourceOperation ?? "")) {
+    return { op: node.resourceOperation!, label: describeCallback(node.release) ?? node.resourceOperation! }
+  }
+  if (node.type === "interruption" && node.interruptionType === "onInterrupt") {
+    return { op: "onInterrupt", label: (node.handler && describeCallback(node.handler)) ?? "onInterrupt" }
+  }
+  return undefined
+}
+
+/** The effect a finalizer wraps in its data-first form, when the IR resolved it. */
+function finalizedSource(node: StaticFlowNode): StaticFlowNode | undefined {
+  const source = node.type === "resource" ? node.acquire : node.type === "interruption" ? node.source : undefined
+  return source && source.type !== "unknown" ? source : undefined
+}
+
+const isUninterruptibleType = (t: string): boolean => t === "uninterruptible" || t === "uninterruptibleMask"
+
+/**
+ * `Effect.uninterruptible` / `Effect.interruptible` passed uncalled to a pipe,
+ * however the IR recorded it: `true` for uninterruptible, `false` for
+ * interruptible, `undefined` for anything else.
+ */
+function pipedRegion(node: StaticFlowNode): boolean | undefined {
+  if (node.type === "interruption" && node.interruptionType !== "onInterrupt") {
+    return node.source === undefined || node.source.type === "unknown"
+      ? isUninterruptibleType(node.interruptionType)
+      : undefined
+  }
+  if (node.type !== "effect") return undefined
+  const m = /^Effect\.(uninterruptible|interruptible)$/.exec(node.callee)
+  return m ? m[1] === "uninterruptible" : undefined
+}
+
 interface FlattenedSteps {
   readonly steps: ReadonlyArray<StaticFlowNode>
   readonly errorTaps: ReadonlyMap<StaticFlowNode, ReadonlyArray<RailwayErrorTap>>
+  readonly finalizers: ReadonlyMap<StaticFlowNode, ReadonlyArray<RailwayFinalizer>>
+  readonly uninterruptible: ReadonlySet<StaticFlowNode>
 }
 
 /** Flatten IR children to a linear list of concrete steps for the railway diagram. */
@@ -238,6 +287,34 @@ function flattenNodesToSteps(nodes: ReadonlyArray<StaticFlowNode>): FlattenedSte
 
   const attach = (subject: StaticFlowNode, tap: RailwayErrorTap) =>
     errorTaps.set(subject, [...(errorTaps.get(subject) ?? []), tap])
+  const finalizers = new Map<StaticFlowNode, Array<RailwayFinalizer>>()
+  const attachFinalizer = (subject: StaticFlowNode, f: RailwayFinalizer) =>
+    finalizers.set(subject, [...(finalizers.get(subject) ?? []), f])
+  // Interruption mode of each step: the innermost region around it wins. A region
+  // records how deeply it is nested, so one applied later (a piped
+  // `Effect.uninterruptible`) overrides only regions outside it, not inside.
+  type Mode = { readonly uninterruptible: boolean; readonly depth: number }
+  const modes = new Map<StaticFlowNode, Mode>()
+  let depth = 0
+  let mode: Mode | undefined
+  const push = (node: StaticFlowNode) => {
+    steps.push(node)
+    if (mode) modes.set(node, mode)
+  }
+  const inRegion = (isUninterruptible: boolean, run: () => void) => {
+    const saved = mode
+    depth++
+    mode = { uninterruptible: isUninterruptible, depth }
+    run()
+    depth--
+    mode = saved
+  }
+  const applyRegion = (from: number, isUninterruptible: boolean) => {
+    for (const s of steps.slice(from)) {
+      const m = modes.get(s)
+      if (!m || m.depth <= depth) modes.set(s, { uninterruptible: isUninterruptible, depth: depth + 1 })
+    }
+  }
 
   const visit = (node: StaticFlowNode, arrival: Arrival): void => {
     if (node.type === "generator") {
@@ -261,6 +338,18 @@ function flattenNodesToSteps(nodes: ReadonlyArray<StaticFlowNode>): FlattenedSte
           attach(subject, tap)
           return
         }
+        // `x.pipe(Effect.uninterruptible)` / `x.pipe(Effect.interruptible)`: a region around the subject's steps.
+        const region = index > 0 ? pipedRegion(child) : undefined
+        if (region !== undefined && steps.length > before) {
+          applyRegion(before, region)
+          return
+        }
+        // A piped finalizer guards everything the pipe's subject ran; hang it off the last step.
+        const fin = index > 0 ? asFinalizer(child) : undefined
+        if (fin && subject && steps.length > before) {
+          attachFinalizer(subject, fin)
+          return
+        }
         visit(child, index === 0 ? arrival : NESTED)
       })
       return
@@ -278,6 +367,28 @@ function flattenNodesToSteps(nodes: ReadonlyArray<StaticFlowNode>): FlattenedSte
       return
     }
 
+    // Data-first finalizer: `Effect.ensuring(a, f)` is a's step with f hanging off it.
+    const fin = asFinalizer(node)
+    const finalized = fin ? finalizedSource(node) : undefined
+    if (fin && finalized) {
+      const before = steps.length
+      visit(finalized, arrival)
+      const subject = steps.at(-1)
+      if (subject && steps.length > before) attachFinalizer(subject, fin)
+      return
+    }
+
+    // An interruption region (`uninterruptible(x)`, `interruptible(x)`, masks) is x's
+    // steps; only the uninterruptible ones are marked.
+    if (
+      node.type === "interruption" && node.interruptionType !== "onInterrupt" && node.source &&
+      node.source.type !== "unknown"
+    ) {
+      const source = node.source
+      inRegion(isUninterruptibleType(node.interruptionType), () => visit(source, arrival))
+      return
+    }
+
     // acquireUseRelease runs acquire -> use -> release in turn. A scoped
     // acquireRelease releases when its scope closes, after every later step,
     // so only the acquire belongs in the sequence.
@@ -288,7 +399,13 @@ function flattenNodesToSteps(nodes: ReadonlyArray<StaticFlowNode>): FlattenedSte
       return
     }
     if (node.type === "resource" && node.resourceOperation?.startsWith("acquireRelease")) {
-      if (node.acquire.type !== "unknown") visit(node.acquire, YIELDED)
+      if (node.acquire.type !== "unknown") {
+        const before = steps.length
+        visit(node.acquire, YIELDED)
+        const subject = steps.at(-1)
+        const label = describeCallback(node.release)
+        if (subject && steps.length > before && label) attachFinalizer(subject, { op: "release", label })
+      }
       return
     }
 
@@ -298,7 +415,7 @@ function flattenNodesToSteps(nodes: ReadonlyArray<StaticFlowNode>): FlattenedSte
     // Opaque: shown as a single box, never recursed into (loops, conditionals,
     // parallel, race, retry, timeout, other resources).
     if (isOpaqueRailwayStep(node)) {
-      steps.push(node)
+      push(node)
       return
     }
 
@@ -307,14 +424,28 @@ function flattenNodesToSteps(nodes: ReadonlyArray<StaticFlowNode>): FlattenedSte
     if (isDefinitionNode(node)) return
     if (arrival.kind === "nested" && isAnonymousEffect(node)) return
 
-    steps.push(node)
+    push(node)
   }
 
   for (const node of nodes) {
+    // `program.pipe(Effect.uninterruptible)`: a region around every step so far.
+    const region = pipedRegion(node)
+    if (region !== undefined && steps.length > 0) {
+      applyRegion(0, region)
+      continue
+    }
+    // A root-level finalizer (`program.pipe(Effect.ensuring(f))`) guards the whole program.
+    const fin = asFinalizer(node)
+    const subject = steps.at(-1)
+    if (fin && subject && !finalizedSource(node)) {
+      attachFinalizer(subject, fin)
+      continue
+    }
     visit(node, NESTED)
   }
 
-  return { steps, errorTaps }
+  const uninterruptible = new Set(steps.filter((s) => modes.get(s)?.uninterruptible === true))
+  return { steps, errorTaps, finalizers, uninterruptible }
 }
 
 /** A `return value` (no effect) somewhere inside a decision's branches. */
@@ -327,9 +458,11 @@ function hasPlainEarlyReturn(node: StaticFlowNode): boolean {
 export function railwayStepsOf(
   children: ReadonlyArray<StaticFlowNode>
 ): ReadonlyArray<RailwayStep> {
-  const { steps, errorTaps } = flattenNodesToSteps(children)
+  const { steps, errorTaps, finalizers, uninterruptible } = flattenNodesToSteps(children)
   return steps.map((node) => ({
     label: computeLabel(node),
+    uninterruptible: uninterruptible.has(node),
+    finalizers: finalizers.get(node) ?? [],
     returnsEarly: node.type === "decision" && hasPlainEarlyReturn(node),
     errorTypes: collectErrorTypes(node),
     errorTaps: errorTaps.get(node) ?? []

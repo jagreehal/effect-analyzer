@@ -13,7 +13,7 @@
  */
 
 import { Effect } from "effect"
-import type { CallExpression, Identifier, Node, SourceFile } from "ts-morph"
+import type { Identifier, Node, SourceFile } from "ts-morph"
 import { isJsOrJsxPath } from "./analysis-utils"
 import { createProject, createProjectFromSource, loadTsMorph } from "./ts-morph-loader"
 import type { SourceLocation } from "./types"
@@ -162,6 +162,3 @@ export const analyzeConfigSensitivitySource = (
   const sf = createProjectFromSource(code, filePath)
   return findConfigSensitivity(sf, filePath)
 }
-
-// Avoid unused-import warning if CallExpression is only referenced in JSDoc.
-void (null as unknown as CallExpression)

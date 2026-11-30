@@ -90,7 +90,7 @@ function normalize(frontier: ReadonlyArray<StaticFlowNode>): ReadonlyArray<Stati
 }
 
 function choicesFor(frontier: ReadonlyArray<StaticFlowNode>): ReadonlyArray<WalkChoice> {
-  const [head, ...rest] = frontier
+  const [head] = frontier
   if (head === undefined) return []
 
   if (isStaticErrorHandlerNode(head)) {
@@ -141,7 +141,6 @@ function choicesFor(frontier: ReadonlyArray<StaticFlowNode>): ReadonlyArray<Walk
     ]
   }
 
-  void rest
   return [
     {
       id: `${head.id}:next`,

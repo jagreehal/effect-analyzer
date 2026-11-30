@@ -278,6 +278,484 @@ const checkMutableInConcurrent = (
 }
 
 // ===========================================================================
+// ref-flag-not-restored / ref-check-then-act
+// ===========================================================================
+
+interface YieldStep {
+  readonly stmtIndex: number
+  /** Inside a `return` statement: the body exits here, so the step never precedes a later one. */
+  readonly inReturn: boolean
+  readonly node: Node
+  readonly refOp: string | undefined // "set" | "get" | "update" | ... when the yield is Ref.<op>(...)
+  readonly refTarget: string | undefined
+  readonly refValue: string | undefined
+}
+
+/**
+ * Finalizers and the exits they cover. `ensuring`, `onExit`, the release of
+ * `acquireUseRelease` and a registered `addFinalizer` run on every exit,
+ * success included; `onError` runs on failure and interruption only, so a
+ * successful early return skips it; `onInterrupt` misses failures and is not
+ * counted. `acquireRelease` releases only after acquisition succeeded, so it
+ * guards nothing inside its own arguments.
+ */
+const FINALIZER_COVERAGE: Record<string, "all" | "failure"> = {
+  "Effect.ensuring": "all",
+  "Effect.onExit": "all",
+  "Effect.acquireUseRelease": "all",
+  "Effect.addFinalizer": "all",
+  "Effect.onError": "failure"
+}
+
+const REF_CALLEE_RE = /^(?:Ref|SynchronizedRef|SubscriptionRef)\.(\w+)$/
+/** Ops that take only the Ref, so one argument is data-first, never data-last. */
+const UNARY_REF_OPS = new Set(["get", "getUnsafe", "changes"])
+
+/**
+ * A yielded Ref operation, data-first or data-last, as `{ op, target, value }`:
+ * `Ref.set(busy, true)`, `busy.pipe(Ref.set(true))`, `pipe(busy, Ref.set(true))`,
+ * `Ref.set(true)(busy)`, and uncalled `busy.pipe(Ref.get)`.
+ */
+const refCallOf = (expr: Node | undefined): { op: string; target: string; value: string | undefined } | undefined => {
+  const { SyntaxKind } = loadTsMorph()
+  const call = expr?.asKind(SyntaxKind.CallExpression)
+  if (!call) return undefined
+  const args = call.getArguments()
+  const direct = REF_CALLEE_RE.exec(call.getExpression().getText())
+  if (direct) {
+    const op = direct[1]!
+    if (UNARY_REF_OPS.has(op) || args.length >= 2) {
+      return args[0] ? { op, target: args[0].getText(), value: args[1]?.getText() } : undefined
+    }
+    return undefined
+  }
+  // `subject.pipe(step)` / `pipe(subject, step)` with one Ref step, or `Ref.op(value)(subject)`
+  const calleeExpr = call.getExpression()
+  const pipeAccess = calleeExpr.asKind(SyntaxKind.PropertyAccessExpression)
+  const [subject, step] = pipeAccess?.getName() === "pipe" && args.length === 1
+    ? [pipeAccess.getExpression(), args[0]]
+    : calleeExpr.getText() === "pipe" && args.length === 2
+    ? [args[0], args[1]]
+    : calleeExpr.asKind(SyntaxKind.CallExpression) && args.length === 1
+    ? [args[0], calleeExpr]
+    : [undefined, undefined]
+  if (!subject || !step) return undefined
+  const uncalled = REF_CALLEE_RE.exec(step.getText())
+  if (uncalled && UNARY_REF_OPS.has(uncalled[1]!)) {
+    return { op: uncalled[1]!, target: subject.getText(), value: undefined }
+  }
+  const stepCall = step.asKind(SyntaxKind.CallExpression)
+  const curried = stepCall ? REF_CALLEE_RE.exec(stepCall.getExpression().getText()) : null
+  if (!stepCall || !curried || UNARY_REF_OPS.has(curried[1]!) || stepCall.getArguments().length !== 1) return undefined
+  return { op: curried[1]!, target: subject.getText(), value: stepCall.getArguments()[0]!.getText() }
+}
+
+/** `Effect.gen(...)`, `Effect.fn(...)`, `Effect.fn("name")(...)`, `Effect.fnUntraced(...)`. */
+const GEN_CALLEE_RE = /^Effect\.(gen|fn|fnUntraced)\b/
+
+interface GenBody {
+  readonly call: CallExpression
+  readonly fn: Node
+  readonly steps: Array<YieldStep>
+  /** Early `return` statements owned by the generator, by top-level statement index. */
+  readonly returns: Array<{ readonly stmtIndex: number; readonly node: Node }>
+}
+
+/** yield* steps of each Effect.gen / Effect.fn generator body, by top-level statement. */
+const genBodies = (sf: SourceFile): Array<GenBody> => {
+  const { SyntaxKind } = loadTsMorph()
+  const out: Array<GenBody> = []
+  for (const call of sf.getDescendantsOfKind(SyntaxKind.CallExpression)) {
+    if (!GEN_CALLEE_RE.test(call.getExpression().getText())) continue
+    const fn = call.getArguments()
+      .map((a) => a.asKind(SyntaxKind.FunctionExpression))
+      .find((f) => f?.getAsteriskToken() !== undefined)
+    const body = fn?.getBody()?.asKind(SyntaxKind.Block)
+    if (!fn || !body) continue
+    const ownedBy = (n: Node) =>
+      n.getFirstAncestor((a) => /Function|ArrowFunction|MethodDeclaration/.test(a.getKindName())) === fn
+    const returns: Array<{ stmtIndex: number; node: Node }> = []
+    const steps: Array<YieldStep> = []
+    body.getStatements().forEach((stmt, stmtIndex) => {
+      for (const y of stmt.getDescendantsOfKind(SyntaxKind.YieldExpression)) {
+        if (!y.getAsteriskToken()) continue
+        // a yield inside a nested function or gen belongs to that function, not this body
+        if (!ownedBy(y)) continue
+        const inReturn = y.getFirstAncestor((a) =>
+          a === fn || a.getKindName() === "ReturnStatement"
+        )?.getKindName() === "ReturnStatement"
+        const ref = refCallOf(y.getExpression())
+        steps.push({
+          stmtIndex,
+          inReturn,
+          node: y,
+          refOp: ref?.op,
+          refTarget: ref?.target,
+          refValue: ref?.value
+        })
+      }
+      for (const r of stmt.getDescendantsOfKind(SyntaxKind.ReturnStatement)) {
+        if (ownedBy(r)) returns.push({ stmtIndex, node: r })
+      }
+      if (stmt.getKindName() === "ReturnStatement") returns.push({ stmtIndex, node: stmt })
+    })
+    out.push({ call, fn, steps, returns })
+  }
+  return out
+}
+
+const isLiteralText = (t: string | undefined): boolean =>
+  t !== undefined && /^(true|false|null|undefined|-?\d+(\.\d+)?|"[^"]*"|'[^']*')$/.test(t)
+
+/** The outermost statement holding the gen call, where wrappers like Effect.ensuring live. */
+const enclosingStatement = (call: CallExpression): Node => {
+  let lastStatement: Node = call
+  for (let p = call.getParent(); p; p = p.getParent()) {
+    if (p.getKindName() === "SourceFile") break
+    if (/Statement$|Declaration$/.test(p.getKindName())) lastStatement = p
+  }
+  return lastStatement
+}
+
+const contains = (outer: Node, inner: Node): boolean =>
+  outer.getStart() <= inner.getStart() && inner.getEnd() <= outer.getEnd()
+
+interface Guard {
+  readonly coverage: "all" | "failure"
+  /** The effects the cleanup runs after: a failure or interruption inside them triggers it. */
+  readonly guarded: ReadonlyArray<Node>
+  /** The call that applies the finalizer: the pipe, the data-first call, or the curried call. */
+  readonly holder: Node
+  /** For a yielded `addFinalizer`: registered here, it guards every later step of the scope. */
+  readonly registeredAt?: number
+}
+
+/**
+ * Finalizers in the statement whose cleanup (last argument) writes the Ref,
+ * with what each one guards. Data-first `Effect.ensuring(x, c)` guards x;
+ * data-last guards the pipe subject and the steps before it
+ * (`x.pipe(a, Effect.ensuring(c))`, `pipe(x, a, Effect.ensuring(c))`), or the
+ * curried argument (`Effect.ensuring(c)(x)`). Cleanup that only reads the Ref
+ * or logs restores nothing.
+ */
+/** The node sits in a statement directly in `genFn`'s body, so every run of the body reaches it. */
+const isTopLevelStatementOf = (node: Node, genFn: Node): boolean => {
+  const { SyntaxKind } = loadTsMorph()
+  const body = genFn.asKind(SyntaxKind.FunctionExpression)?.getBody()
+  let cur: Node | undefined = node
+  while (cur && cur.getParent() !== body) {
+    if (cur === genFn || /Function|ArrowFunction|MethodDeclaration/.test(cur.getKindName())) return false
+    cur = cur.getParent()
+  }
+  if (!cur) return false
+  // the statement itself must not branch: `yield* x`, `const y = yield* x`
+  if (cur.getKindName() !== "ExpressionStatement" && cur.getKindName() !== "VariableStatement") return false
+  // nor may the node sit where an expression can skip it: `c && (yield* x)`, `c ? yield* x : y`
+  for (let p = node.getParent(); p && p !== cur; p = p.getParent()) {
+    if (p.getKindName() === "ConditionalExpression") return false
+    const bin = p.asKind(SyntaxKind.BinaryExpression)
+    if (bin && /^(&&|\|\||\?\?)=?$/.test(bin.getOperatorToken().getText()) && contains(bin.getRight(), node)) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Whether cleanup contains a real call that sets the Ref back to the value the
+ * success path resets it to. A log quoting `Ref.set(busy, false)` is a string,
+ * and `Ref.set(busy, true)` keeps the stuck value.
+ */
+const TRACING_CALLEE_RE = /^Effect\.(withSpan|withLogSpan|annotateLogs|annotateSpans)$/
+const TRACING_WRAPPER_RE = /^Effect\.(withSpan|withLogSpan|annotateLogs|annotateSpans)\s*\(/
+/** Cleanup steps that cannot fail, so a reset after them still runs. */
+const INFALLIBLE_STEP_RE = /^Effect\.(log\w*|annotateCurrentSpan)\s*\(/
+
+const cleanupRestores = (cleanup: Node | undefined, target: string, resetValue: string | undefined): boolean => {
+  if (!cleanup || resetValue === undefined) return false
+  const { SyntaxKind } = loadTsMorph()
+  const isReset = (n: Node | undefined): boolean => {
+    const ref = refCallOf(n)
+    return ref?.op === "set" && ref.target === target && ref.value === resetValue
+  }
+  // Only shapes that run the reset on every path count. A reset merely built
+  // inside `Effect.sync`, or one behind an `if`, is not evidence.
+  const runs = (n: Node | undefined): boolean => {
+    if (!n) return false
+    const inner = n.asKind(SyntaxKind.ParenthesizedExpression)?.getExpression()
+    if (inner) return runs(inner)
+    if (isReset(n)) return true
+    // Tracing wrappers change no behavior: `reset.pipe(Effect.withSpan("x"))`, `Effect.withSpan(reset, "x")`
+    const traced = n.asKind(SyntaxKind.CallExpression)
+    if (traced) {
+      const access = traced.getExpression().asKind(SyntaxKind.PropertyAccessExpression)
+      const args = traced.getArguments()
+      if (access?.getName() === "pipe" && args.length > 0 && args.every((a) => TRACING_WRAPPER_RE.test(a.getText()))) {
+        return runs(access.getExpression())
+      }
+      if (TRACING_CALLEE_RE.test(traced.getExpression().getText()) && args.length >= 2) return runs(args[0])
+    }
+    // `() => reset` / `() => { return reset }`: the callback onExit, addFinalizer and release take
+    const fn = n.asKind(SyntaxKind.ArrowFunction) ?? n.asKind(SyntaxKind.FunctionExpression)
+    if (fn && !n.asKind(SyntaxKind.FunctionExpression)?.getAsteriskToken()) {
+      const body = fn.getBody()
+      const block = body.asKind(SyntaxKind.Block)
+      if (!block) return runs(body)
+      const statements = block.getStatements()
+      const only = statements.length === 1 ? statements[0]?.asKind(SyntaxKind.ReturnStatement) : undefined
+      return runs(only?.getExpression())
+    }
+    // `Effect.gen(function* () { ...; yield* reset; ... })`: an unconditional top-level
+    // yield of the reset, with no early return before it
+    const call = n.asKind(SyntaxKind.CallExpression)
+    if (call && GEN_CALLEE_RE.test(call.getExpression().getText())) {
+      const gen = call.getArguments().map((a) => a.asKind(SyntaxKind.FunctionExpression)).find((f) =>
+        f?.getAsteriskToken()
+      )
+      if (!gen) return false
+      const owned = (x: Node) =>
+        x.getFirstAncestor((a) => /Function|ArrowFunction|MethodDeclaration/.test(a.getKindName())) === gen
+      // Anything before the reset that can end the cleanup early (a return, a throw,
+      // or a yield that may fail or die) means the reset may not run. Only logging
+      // and span annotations are known not to fail.
+      const exits = [
+        ...gen.getDescendantsOfKind(SyntaxKind.ReturnStatement),
+        ...gen.getDescendantsOfKind(SyntaxKind.ThrowStatement)
+      ].filter(owned)
+      const yields = gen.getDescendantsOfKind(SyntaxKind.YieldExpression).filter((y) =>
+        y.getAsteriskToken() !== undefined && owned(y)
+      )
+      const reset = yields.find((y) => isTopLevelStatementOf(y, gen) && runs(y.getExpression()))
+      if (!reset) return false
+      const before = (x: Node) => x.getStart() < reset.getStart()
+      // A later write to the same Ref, even a conditional one, can undo the reset.
+      const overwritten = yields.some((y) => {
+        if (y.getStart() <= reset.getStart()) return false
+        const ref = refCallOf(y.getExpression())
+        return ref !== undefined && ref.target === target && !UNARY_REF_OPS.has(ref.op) && !isReset(y.getExpression())
+      })
+      return !overwritten && !exits.some(before) &&
+        yields.filter(before).every((y) => INFALLIBLE_STEP_RE.test(y.getExpression()?.getText() ?? ""))
+    }
+    return false
+  }
+  return runs(cleanup)
+}
+
+const restoringGuards = (
+  stmt: Node,
+  target: string,
+  resetValue: string | undefined,
+  genFn: Node
+): ReadonlyArray<Guard> => {
+  const { SyntaxKind } = loadTsMorph()
+  const guards: Array<Guard> = []
+  for (const c of [stmt, ...stmt.getDescendantsOfKind(SyntaxKind.CallExpression)]) {
+    const call = c.asKind(SyntaxKind.CallExpression)
+    const coverage = call ? FINALIZER_COVERAGE[call.getExpression().getText()] : undefined
+    const args = call?.getArguments() ?? []
+    if (!call || !coverage || !cleanupRestores(args.at(-1), target, resetValue)) continue
+    const callee = call.getExpression().getText()
+    if (callee === "Effect.addFinalizer") {
+      // Registered only when it runs: count it only as a top-level statement of
+      // this generator (not inside an `if`, a loop, or a nested gen that may never run).
+      if (call.getParent()?.getKindName() === "YieldExpression" && isTopLevelStatementOf(call, genFn)) {
+        guards.push({ coverage, guarded: [], holder: call, registeredAt: call.getStart() })
+      }
+      continue
+    }
+    if (callee === "Effect.acquireUseRelease") {
+      // release runs only once acquire succeeded: it guards `use`, not acquisition
+      if (args.length >= 3) guards.push({ coverage, guarded: [args[1]!], holder: call })
+      continue
+    }
+    if (args.length >= 2) {
+      guards.push({ coverage, guarded: args.slice(0, -1), holder: call })
+      continue
+    }
+    const parent = call.getParent()?.asKind(SyntaxKind.CallExpression)
+    if (!parent) continue
+    if (parent.getExpression() === call) {
+      guards.push({ coverage, guarded: parent.getArguments(), holder: parent })
+      continue
+    }
+    const index = parent.getArguments().indexOf(call)
+    const pipeAccess = parent.getExpression().asKind(SyntaxKind.PropertyAccessExpression)
+    if (pipeAccess?.getName() === "pipe") {
+      guards.push({
+        coverage,
+        guarded: [pipeAccess.getExpression(), ...parent.getArguments().slice(0, index)],
+        holder: parent
+      })
+    } else if (parent.getExpression().getText() === "pipe") {
+      guards.push({ coverage, guarded: parent.getArguments().slice(0, index), holder: parent })
+    }
+  }
+  return guards
+}
+
+/**
+ * Whether cleanup restores the Ref on every exit the check found. A guard
+ * around the region (its guarded effect contains the opening write) covers
+ * the steps between; a guard applied to one step (`yield* x.pipe(ensuring)`)
+ * covers that step only. Early returns succeed, so only an all-exit guard
+ * around the region covers them.
+ */
+const exitsRestored = (
+  stmt: Node,
+  genFn: Node,
+  target: string,
+  resetValue: string | undefined,
+  open: Node,
+  between: ReadonlyArray<YieldStep>,
+  earlyReturns: ReadonlyArray<{ readonly node: Node }>
+): boolean => {
+  const { SyntaxKind } = loadTsMorph()
+  const guards = restoringGuards(stmt, target, resetValue, genFn)
+  const firstExit = Math.min(...between.map((s) => s.node.getStart()), ...earlyReturns.map((r) => r.node.getStart()))
+  const aroundRegion = guards.filter((g) =>
+    g.guarded.some((n) => contains(n, open)) || (g.registeredAt !== undefined && g.registeredAt < firstExit)
+  )
+  if (earlyReturns.length > 0 && !aroundRegion.some((g) => g.coverage === "all")) return false
+  if (aroundRegion.length > 0) return true
+  return between.every((s) => {
+    const yielded = s.node.asKind(SyntaxKind.YieldExpression)?.getExpression()
+    return guards.some((g) => g.holder === yielded)
+  })
+}
+
+const checkRefFlagNotRestored = (
+  sf: SourceFile,
+  ctx: SourceLintContext
+): Array<LintIssue> => {
+  const issues: Array<LintIssue> = []
+  for (const { call, fn, steps, returns } of genBodies(sf)) {
+    for (let i = 0; i < steps.length; i++) {
+      const open = steps[i]!
+      if (open.refOp !== "set" || !open.refTarget || !isLiteralText(open.refValue)) continue
+      const closeIdx = steps.findIndex(
+        (s, j) =>
+          j > i && s.refOp === "set" && s.refTarget === open.refTarget && isLiteralText(s.refValue) &&
+          s.refValue !== open.refValue
+      )
+      if (closeIdx === -1) continue
+      const close = steps[closeIdx]!
+      const between = steps.slice(i + 1, closeIdx).filter((s) => s.refOp === undefined)
+      const earlyReturns = returns.filter((r) =>
+        r.node.getStart() > open.node.getEnd() && r.node.getStart() < close.node.getStart()
+      )
+      if (between.length === 0 && earlyReturns.length === 0) continue
+      if (
+        exitsRestored(enclosingStatement(call), fn, open.refTarget, close.refValue, open.node, between, earlyReturns)
+      ) continue
+      const exits = [
+        between.length > 0 ? `a failure or interruption in the ${between.length} step(s) between` : undefined,
+        earlyReturns.length > 0
+          ? `the early return at line ${earlyReturns.map((r) => r.node.getStartLineNumber()).join(", ")}`
+          : undefined
+      ].filter(Boolean).join(", or ")
+      issues.push({
+        rule: "ref-flag-not-restored",
+        message:
+          `Ref ${open.refTarget} is set to ${open.refValue} and reset to ${close.refValue} only on the success path, so ${exits} leaves it stuck.`,
+        severity: "warning",
+        location: makeLocation(open.node, ctx.filePath),
+        suggestion:
+          "Reset the value in Effect.ensuring (or Effect.acquireUseRelease) so every exit restores it, or model the phase as a tagged state instead of a flag."
+      })
+    }
+  }
+  return issues
+}
+
+/** A gen already run under a semaphore/mutex permit cannot interleave with itself. */
+const SEMAPHORE_MAKE_RE = /\b(?:Semaphore\.make(?:Unsafe)?|Effect\.(?:unsafeM|m)akeSemaphore)\(\s*(\d+)\s*\)/
+
+/** The capacity a semaphore was made with, when its declaration shows a literal. */
+const semaphoreCapacity = (receiver: Node): number | undefined => {
+  const { SyntaxKind } = loadTsMorph()
+  const nameNode = receiver.asKind(SyntaxKind.PropertyAccessExpression)?.getNameNode() ??
+    receiver.asKind(SyntaxKind.Identifier)
+  const decl = nameNode?.getSymbol()?.getDeclarations()[0]?.asKind(SyntaxKind.VariableDeclaration)
+  const m = SEMAPHORE_MAKE_RE.exec(decl?.getInitializer()?.getText() ?? "")
+  return m ? Number(m[1]) : undefined
+}
+
+/**
+ * Whether `sem.withPermits(n)` / `sem.withPermit` / `mutex.withLock` admits
+ * one caller at a time: taking n permits is exclusive only when the
+ * semaphore holds n or fewer. An unknown capacity is given the benefit of
+ * the doubt (a declared `Semaphore` parameter is usually a mutex).
+ */
+const isExclusiveSerializer = (n: Node): boolean => {
+  const { SyntaxKind } = loadTsMorph()
+  const call = n.asKind(SyntaxKind.CallExpression)
+  const access = (call?.getExpression() ?? n).asKind(SyntaxKind.PropertyAccessExpression)
+  const name = access?.getName()
+  if (!access || !name || !/^(withPermits?|withLock)$/.test(name)) return false
+  if (name === "withLock") return true
+  const capacity = semaphoreCapacity(access.getExpression())
+  if (capacity === undefined) return true
+  const permitsText = name === "withPermit" ? "1" : call?.getArguments()[0]?.getText()
+  const permits = permitsText !== undefined && /^\d+$/.test(permitsText) ? Number(permitsText) : undefined
+  return permits !== undefined && permits >= capacity
+}
+
+/**
+ * Wrapped directly (`mutex.withPermits(1)(gen)`) or piped through one
+ * (`gen.pipe(mutex.withPermits(1))`, `pipe(gen, mutex.withPermits(1))`).
+ */
+const isSerialized = (call: CallExpression): boolean => {
+  const { SyntaxKind } = loadTsMorph()
+  for (let p = call.getParent(); p; p = p.getParent()) {
+    const c = p.asKind(SyntaxKind.CallExpression)
+    if (c) {
+      if (isExclusiveSerializer(c.getExpression())) return true
+      if (/(^|\.)pipe$/.test(c.getExpression().getText()) && c.getArguments().some(isExclusiveSerializer)) return true
+    }
+    if (p.getKindName() === "SourceFile") break
+  }
+  return false
+}
+
+const checkRefCheckThenAct = (
+  sf: SourceFile,
+  ctx: SourceLintContext
+): Array<LintIssue> => {
+  const issues: Array<LintIssue> = []
+  for (const { call, steps } of genBodies(sf)) {
+    if (isSerialized(call)) continue
+    for (let i = 0; i < steps.length; i++) {
+      const read = steps[i]!
+      // a read inside `return` exits the body and never reaches a later write
+      if (read.refOp !== "get" || !read.refTarget || read.inReturn) continue
+      const writeIdx = steps.findIndex(
+        // Ref.update reads the latest value itself, so only a plain set acts on the stale reading
+        (s, j) => j > i && s.refTarget === read.refTarget && s.refOp === "set"
+      )
+      if (writeIdx === -1) continue
+      // Effect.sync/succeed cannot suspend on I/O, so only count steps that can
+      const between = steps
+        .slice(i + 1, writeIdx)
+        .filter((s) =>
+          s.refOp === undefined && !s.inReturn && !/^yield\*\s*Effect\.(sync|succeed)\(/.test(s.node.getText())
+        )
+      if (between.length === 0) continue
+      issues.push({
+        rule: "ref-check-then-act",
+        message:
+          `Ref ${read.refTarget} is read, then written ${between.length} effect(s) later. A concurrent caller can act on the same stale reading.`,
+        severity: "warning",
+        location: makeLocation(read.node, ctx.filePath),
+        suggestion:
+          "Decide and write in one step with Ref.modify, or serialize the section with a Semaphore (withPermits(1)) or SynchronizedRef.modifyEffect."
+      })
+    }
+  }
+  return issues
+}
+
+// ===========================================================================
 // runPromise-then-chain
 // ===========================================================================
 
@@ -1393,6 +1871,8 @@ export const lintSourceFile = (
   const issues: Array<LintIssue> = []
   issues.push(...checkUntaggedThrow(sf, ctx))
   issues.push(...checkMutableInConcurrent(sf, ctx))
+  issues.push(...checkRefFlagNotRestored(sf, ctx))
+  issues.push(...checkRefCheckThenAct(sf, ctx))
   issues.push(...checkRunPromiseThenChain(sf, ctx))
   issues.push(...checkRunSyncOnAsync(sf, ctx))
   issues.push(...checkLiveLayerInTest(sf, ctx))

@@ -60,6 +60,7 @@ const TURNS_ON: ReadonlyArray<Row> = [
   [["--agent-report"], "agentReport"],
   [["--error-channel"], "errorChannel"],
   [["--service-health"], "serviceHealth"],
+  [["--ref-map"], "refMap"],
   [["--performance"], "performance"],
   [["--coupling"], "coupling"],
   [["--coupling-transitive"], "couplingTransitive"],

@@ -18,9 +18,11 @@ import { diffPrograms, type ProgramDiff } from "./diff"
 import type { LintIssue } from "./effect-linter"
 import { countFindings, takeFromBaseline } from "./finding-baseline"
 import { renderRailwayMermaid } from "./output/mermaid-railway"
+import { buildRefMap, type RefParityIssue } from "./ref-map"
 import { typeAwareFindings, type TypedFile } from "./review-types"
 import { lintSourceCode } from "./source-linter"
 import { analyzeEffectSource } from "./static-analyzer"
+import { loadTsMorph } from "./ts-morph-loader"
 import type { StaticEffectIR } from "./types"
 
 export interface ReviewOptions {
@@ -75,6 +77,28 @@ export interface ReviewRegression {
   readonly description: string
 }
 
+export interface StateLeadAccess {
+  readonly file: string
+  readonly line: number
+  readonly op: string
+}
+
+/**
+ * A Ref the change reads or writes, with every reader and writer of a Ref of
+ * that name in the repository: the lookup a reviewer needs to check exits and
+ * sibling writers the diff does not show.
+ */
+export interface StateLead {
+  readonly ref: string
+  /** The first access the change added or edited. */
+  readonly changedAt: StateLeadAccess
+  /** Repo-wide, matched by name, so a same-named Ref elsewhere can appear. */
+  readonly writers: ReadonlyArray<StateLeadAccess>
+  readonly readers: ReadonlyArray<StateLeadAccess>
+  /** Rule findings and parity leads on this Ref in the head version. */
+  readonly hints: ReadonlyArray<string>
+}
+
 export interface ReviewReport {
   readonly base: string
   readonly head: string
@@ -84,6 +108,8 @@ export interface ReviewReport {
   readonly newFindings: ReadonlyArray<ReviewFinding>
   /** Why the type-aware Effect rules did not run on some changed files. */
   readonly typeAwareSkipped: ReadonlyArray<string>
+  /** Refs the change touched, with their writers, readers and hints. */
+  readonly stateLeads: ReadonlyArray<StateLead>
   readonly risk: "low" | "moderate" | "high"
 }
 
@@ -300,6 +326,113 @@ const changedLines = (options: ReviewOptions, file: ReviewFile, root: string): (
   return (line) => hunks.some(([start, end]) => line >= start && line < end)
 }
 
+/** Most leads a report lists; a change touching more Refs needs a dedicated pass, not a longer table. */
+const MAX_STATE_LEADS = 20
+const MAX_LOOKUP = 50
+
+/** Files a full-text scan reads per Ref; a name in more files than this is too common to be one Ref. */
+const MAX_LOOKUP_FILES = 200
+
+/**
+ * Every `Ref.<op>(name` and `name.pipe(Ref.<op>(` in the repository at head
+ * (or the working tree). git grep only narrows to files that mention the name;
+ * the match runs over whole files so a call split across lines still counts.
+ */
+const lookupRef = (
+  name: string,
+  head: string | undefined,
+  root: string
+): { writers: Array<StateLeadAccess>; readers: Array<StateLeadAccess> } => {
+  let listed = ""
+  try {
+    // flags must precede the pattern; after it git reads them as revisions
+    listed = git([
+      "grep",
+      "-l",
+      "-F",
+      "-w",
+      ...(head ? [] : ["--untracked"]),
+      "-e",
+      name,
+      ...(head ? [head] : []),
+      "--",
+      "*.ts",
+      "*.tsx"
+    ], root)
+  } catch {
+    // exit 1: no match
+  }
+  const files = listed.split("\n").filter(Boolean).map((
+    f
+  ) => (head && f.startsWith(`${head}:`) ? f.slice(head.length + 1) : f))
+  // Parse the candidates and collect real calls: a commented-out or quoted
+  // `Ref.set(name, …)` is text, not a writer. buildRefMap handles data-first and
+  // data-last forms the same way --ref-map does.
+  const { Project } = loadTsMorph()
+  const project = new Project({ useInMemoryFileSystem: true, compilerOptions: { strict: true } })
+  const sources = files.slice(0, MAX_LOOKUP_FILES).sort().flatMap((file) => {
+    const text = sourceAt(head, file, root)
+    return text === undefined ? [] : [project.createSourceFile(`/${file}`, text)]
+  })
+  const writers: Array<StateLeadAccess> = []
+  const readers: Array<StateLeadAccess> = []
+  // An entry is this Ref if any access names it so; its other accesses (an
+  // `import { busy as flag }` elsewhere) are the same Ref and stay in.
+  for (const ref of buildRefMap(sources, "/").refs) {
+    if (![...ref.writes, ...ref.reads].some((a) => a.name === name)) continue
+    for (const w of ref.writes) writers.push({ file: w.file, line: w.line, op: w.op })
+    for (const r of ref.reads) readers.push({ file: r.file, line: r.line, op: r.op })
+  }
+  const byPosition = (a: StateLeadAccess, b: StateLeadAccess) => a.file.localeCompare(b.file) || a.line - b.line
+  writers.sort(byPosition)
+  readers.sort(byPosition)
+  return { writers: writers.slice(0, MAX_LOOKUP), readers: readers.slice(0, MAX_LOOKUP) }
+}
+
+const stateLeadsOf = (
+  typed: ReadonlyArray<TypedFile>,
+  head: string | undefined,
+  root: string
+): ReadonlyArray<StateLead> => {
+  if (typed.length === 0) return []
+  const { Project } = loadTsMorph()
+  const project = new Project({ useInMemoryFileSystem: true, compilerOptions: { strict: true } })
+  const changedByFile = new Map<string, (line: number) => boolean>()
+  const sources = typed.map((t) => {
+    changedByFile.set(t.path, t.changedLines())
+    return project.createSourceFile(`/${t.path}`, t.source)
+  })
+  const map = buildRefMap(sources, "/")
+  const lintByFile = new Map(typed.map((t) => [t.path, lintSourceCode(t.source, t.path).issues] as const))
+  const parityByRef = new Map<string, Array<RefParityIssue>>()
+  for (const p of map.parity) parityByRef.set(p.ref, [...(parityByRef.get(p.ref) ?? []), p])
+  const leads = new Map<string, StateLead>()
+  for (const ref of map.refs) {
+    const changed = [...ref.writes, ...ref.reads]
+      .filter((a) => changedByFile.get(a.file)?.(a.line))
+      .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line)[0]
+    if (!changed || leads.has(ref.name)) continue
+    const hints = [
+      ...[...lintByFile.values()].flat()
+        .filter((i) => i.rule.startsWith("ref-") && i.message.startsWith(`Ref ${ref.name} `))
+        .map((i) => `${i.rule} at line ${String(i.location?.line ?? "?")}: ${i.message}`),
+      ...(parityByRef.get(ref.name) ?? []).map((p) =>
+        `writer ${p.owner} (${p.file}:${String(p.line)}) skips ${p.missing.join(", ")}, which ${
+          String(p.siblings)
+        } sibling writers make`
+      )
+    ]
+    leads.set(ref.name, {
+      ref: ref.name,
+      changedAt: { file: changed.file, line: changed.line, op: changed.op },
+      ...lookupRef(ref.name, head, root),
+      hints
+    })
+    if (leads.size >= MAX_STATE_LEADS) break
+  }
+  return [...leads.values()]
+}
+
 const riskOf = (
   regressions: ReadonlyArray<ReviewRegression>,
   findings: ReadonlyArray<ReviewFinding>,
@@ -379,6 +512,11 @@ export const buildReview = (options: ReviewOptions): Effect.Effect<ReviewReport,
     })
     for (const f of typeAware.findings) newFindings.push(f)
 
+    const stateLeads = yield* Effect.try({
+      try: () => stateLeadsOf(typed, options.head, root),
+      catch: (e) => new ReviewError({ message: e instanceof Error ? e.message : String(e), cause: e })
+    })
+
     return {
       base: options.base,
       head: options.head ?? "working tree",
@@ -386,6 +524,7 @@ export const buildReview = (options: ReviewOptions): Effect.Effect<ReviewReport,
       regressions,
       newFindings,
       typeAwareSkipped: typeAware.skipped,
+      stateLeads,
       risk: riskOf(regressions, newFindings, files)
     }
   })
@@ -559,6 +698,35 @@ export const renderReviewMarkdown = (
     )
   }
 
+  if (r.stateLeads.length > 0) {
+    const accesses = (xs: ReadonlyArray<StateLeadAccess>) =>
+      xs.length === 0
+        ? "none"
+        : [
+          ...xs.slice(0, 5).map((a) => `${code(`${a.file}:${String(a.line)}`)} ${cell(a.op)}`),
+          ...(xs.length > 5 ? [`…${String(xs.length - 5)} more`] : [])
+        ].join("<br>")
+    lines.push(
+      "<details>",
+      `<summary>🧭 State leads — ${String(r.stateLeads.length)} Ref${r.stateLeads.length === 1 ? "" : "s"} touched${
+        r.stateLeads.some((l) => l.hints.length > 0) ? ", some with hints" : ""
+      }</summary>`,
+      "",
+      "Every writer and reader of each Ref the change touches, matched by name across the repository. Check each exit between a write and its reset, and each sibling writer.",
+      "",
+      "| Ref | Changed at | Writers | Readers | Hints |",
+      "|---|---|---|---|---|"
+    )
+    for (const l of r.stateLeads) {
+      lines.push(
+        `| ${code(l.ref)} | ${code(`${l.changedAt.file}:${String(l.changedAt.line)}`)} ${cell(l.changedAt.op)} | ${
+          accesses(l.writers)
+        } | ${accesses(l.readers)} | ${l.hints.length === 0 ? "" : l.hints.map(cell).join("<br>")} |`
+      )
+    }
+    lines.push("", "</details>", "")
+  }
+
   // Diagrams + step changes
   const withDiagram = touched.flatMap((p) => (p.railway === undefined ? [] : [{ ...p, railway: p.railway }]))
   for (const p of withDiagram.slice(0, MAX_DIAGRAMS)) {
@@ -594,7 +762,7 @@ export const renderReviewMarkdown = (
   }
 
   // Agent prompt
-  if (r.regressions.length > 0 || r.newFindings.length > 0) {
+  if (r.regressions.length > 0 || r.newFindings.length > 0 || r.stateLeads.some((l) => l.hints.length > 0)) {
     lines.push(
       "<details>",
       "<summary>🤖 Prompt for AI agents</summary>",
@@ -615,6 +783,15 @@ export const renderReviewMarkdown = (
     for (const f of r.newFindings) {
       lines.push(
         oneLine(`- ${f.file}:${String(f.line)} [${f.rule}] ${f.message}${f.suggestion ? ` Fix: ${f.suggestion}` : ""}`)
+      )
+    }
+    for (const l of r.stateLeads.filter((x) => x.hints.length > 0)) {
+      lines.push(
+        oneLine(
+          `- ${l.changedAt.file}:${String(l.changedAt.line)} state lead on Ref ${l.ref}: ${
+            l.hints.join("; ")
+          }. Check every writer (${String(l.writers.length)}) and every exit.`
+        )
       )
     }
     lines.push("```", "", "</details>", "")

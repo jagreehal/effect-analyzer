@@ -13,6 +13,10 @@
     "perf": "error"
   },
   "rules": {
+    // oxlint-tsgolint 7.0.2009 added this check. It flags every ts-morph node the
+    // analyzers narrow with `as CallExpression` etc. (~475 sites): ts-morph is loaded
+    // at runtime through ts-morph-loader, so those classes are type-only here.
+    "typescript/no-unsafe-class-instance-assignment": "off",
     // --- Effect conventions ---
     // Import rules
     "typescript/consistent-type-imports": ["error", { "fixStyle": "inline-type-imports" }],

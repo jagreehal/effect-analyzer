@@ -82,6 +82,23 @@ Performance anti-pattern detector. Catches things that fail load tests, not unit
 
 Each issue carries program name, file, line, severity, suggestion, and an `estimatedImpact` field (`low` / `medium` / `high`).
 
+## Ref map
+
+```bash
+effect-analyze ./src --ref-map
+```
+
+You get each `Ref`, `SynchronizedRef` and `SubscriptionRef` with the functions that read or write it. The map keys each access by the Ref's declaration, so a Ref written from several closures, or imported under another name, stays one row.
+
+The map also compares writers. When three or more functions write a Ref and all but one make the same companion call (`PubSub.publish(changes)`, `Scope.close(scope)`, a version bump on another Ref), it lists the odd one out:
+
+```text
+- `count` written in `reset` (src/counter.ts:14) without `PubSub.publish(changes)`,
+  which the other 2 writers make.
+```
+
+Treat each entry as a lead to check: the writer may not need the call. `--format json` returns the full map for an agent or a script.
+
 ## Coupling
 
 ```bash
