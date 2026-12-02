@@ -32,7 +32,7 @@ Fifteen rules covering the most common Effect anti-patterns surfaced in [`Effect
 | `runPromise-then-chain` | info | `.then` / `.catch` after `Effect.runPromise` |
 | `runSync-on-async` | **error** | `Effect.runSync` on an async-tainted effect — throws at runtime |
 | `runSyncExit-on-async` | **error** | `Effect.runSyncExit` on an async-tainted effect |
-| `schedule-unbounded` | warning | `Schedule.forever` and friends without visible bounds |
+| `schedule-unbounded` | warning | `Schedule.forever` and friends without visible bounds; a repeat forked into its own fiber is left alone |
 | `sleep-without-testclock` | info | Real-time `Effect.sleep` in tests without `TestClock` |
 | `unsafe-api-usage` | warning | `Effect.unsafe*` APIs bypassing runtime safety |
 | `untagged-throw` | warning | `throw new Error(...)` inside an Effect context |

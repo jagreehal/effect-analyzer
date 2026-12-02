@@ -205,7 +205,7 @@ const isLayerCall = (
   call: any
 ): boolean => {
   const text = call.getExpression().getText()
-  return text.startsWith("Layer.")
+  return text.startsWith("Layer.") || text === "ManagedRuntime.make"
 }
 
 const isLayerAssemblyRoot = (
@@ -219,6 +219,9 @@ const isLayerAssemblyRoot = (
   if (!parent) return false
   if (Node.isVariableDeclaration(parent) && parent.getInitializer() === call) return true
   if (Node.isReturnStatement(parent) && parent.getExpression() === call) return true
+  // `const layer = (...) => Layer.effect(...)` and `static readonly layer = Layer.effect(...)`
+  if (Node.isArrowFunction(parent) && parent.getBody() === call) return true
+  if (Node.isPropertyDeclaration(parent) && parent.getInitializer() === call) return true
   return false
 }
 
@@ -232,6 +235,12 @@ const getLayerAssemblyName = (
 ): string => {
   const parent = call.getParent()
   if (parent && Node.isVariableDeclaration(parent)) return parent.getName()
+  const factory = parent && Node.isArrowFunction(parent) ? parent.getParent() : undefined
+  if (factory && Node.isVariableDeclaration(factory)) return factory.getName()
+  if (parent && Node.isPropertyDeclaration(parent)) {
+    const owner = parent.getParent()?.getName?.()
+    return owner ? `${owner}.${parent.getName()}` : parent.getName()
+  }
   return `${basename(filePath, ".ts")}-layer-${String(ordinal)}`
 }
 
@@ -279,6 +288,9 @@ const extractLayerAssembly = (
     const exprText = current.getExpression().getText()
     if (exprText.startsWith("Layer.")) {
       operations.push(exprText.replace(/^Layer\./, ""))
+    } else if (Node.isIdentifier(current.getExpression())) {
+      // A factory call such as `keyvCache()` is a layer reference too.
+      references.add(exprText)
     } else if (exprText.endsWith(".pipe")) {
       operations.push("pipe")
       const pipeBase = current.getExpression().getExpression()

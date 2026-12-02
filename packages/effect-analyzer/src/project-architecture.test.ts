@@ -137,4 +137,35 @@ export const TestLayer = Layer.succeed(TestDb, {});
       rmSync(root, { recursive: true, force: true })
     }
   })
+
+  it("finds layers built by factories and class fields, and the runtime that assembles them", () => {
+    const root = mkdtempSync(join(tmpdir(), "effect-analyze-architecture-"))
+    try {
+      const file = join(root, "layers.ts")
+      writeFileSync(
+        file,
+        `
+import { Context, Effect, Layer, ManagedRuntime } from "effect";
+
+class Cache extends Context.Service<Cache, { readonly get: () => Effect.Effect<number> }>()("Cache") {}
+class Store extends Context.Service<Store, { readonly read: () => Effect.Effect<number> }>()("Store") {
+  static readonly layer = Layer.effect(Store, Effect.gen(function* () {
+    const cache = yield* Cache;
+    return { read: () => cache.get() };
+  }));
+}
+
+export const memoryCache = (start = 0) => Layer.succeed(Cache, { get: () => Effect.succeed(start) });
+
+export const runtime = ManagedRuntime.make(Store.layer.pipe(Layer.provide(memoryCache())));
+`,
+        "utf8"
+      )
+      const layers = extractProjectArchitecture([file]).layerAssemblies
+      expect(layers.map((layer) => layer.name)).toEqual(["Store.layer", "memoryCache", "runtime"])
+      expect(layers[2]?.references).toEqual(expect.arrayContaining(["Store.layer", "memoryCache"]))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })

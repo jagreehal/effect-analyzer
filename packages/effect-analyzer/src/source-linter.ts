@@ -9,7 +9,7 @@
  * The output shape matches `LintIssue` from effect-linter so reports compose.
  */
 
-import type { CallExpression, Node, SourceFile } from "ts-morph"
+import type { CallExpression, Node, PropertyAccessExpression, SourceFile } from "ts-morph"
 import type { LintIssue } from "./effect-linter"
 import { RULE_DOCS } from "./source-linter-docs"
 import { loadTsMorph } from "./ts-morph-loader"
@@ -1283,6 +1283,33 @@ const findEnclosingPipeOrChain = (node: Node): Node | undefined => {
   return undefined
 }
 
+/** A repeat run in its own fiber is a background loop: it is meant to run until its scope closes. */
+const isForkedRepeat = (node: Node): boolean => {
+  const isFork = (text: string) => /^Effect\.fork\w*$/.test(text)
+  let repeat = false
+  for (let prev: Node = node, cur = node.getParent(); cur; prev = cur, cur = cur.getParent()) {
+    if (cur.getKindName() !== "CallExpression") continue
+    const call = cur as CallExpression
+    const callee = call.getExpression().getText()
+    if (!repeat) {
+      repeat = /^Effect\.repeat(OrElse)?$/.test(callee)
+      continue
+    }
+    if (isFork(callee)) return true
+    if (callee === "pipe" || callee.endsWith(".pipe")) {
+      // Pipe steps run in order: only a fork after the repeat moves it off the program's path.
+      const args: Array<Node> = call.getArguments()
+      // A fork step is `Effect.forkScoped` or, with options, `Effect.forkScoped({ ... })`.
+      const forks = (step: Node) =>
+        isFork(
+          step.getKindName() === "CallExpression" ? (step as CallExpression).getExpression().getText() : step.getText()
+        )
+      if (args.slice(args.indexOf(prev) + 1).some(forks)) return true
+    }
+  }
+  return false
+}
+
 const checkScheduleUnbounded = (
   sf: SourceFile,
   ctx: SourceLintContext
@@ -1355,6 +1382,7 @@ const checkScheduleUnbounded = (
     }
     const bounded = SCHEDULE_BOUNDS.some((b) => containerText.includes(b))
     if (bounded) continue
+    if (isForkedRepeat(node)) continue
     issues.push({
       rule: "schedule-unbounded",
       message: `${label} is not composed with a bounding combinator — retries can run forever.`,
@@ -1803,9 +1831,32 @@ const checkUnsafeApiUsage = (
  *     catch: (e) => new MyError({ cause: e }),
  *   })
  *
- * Surfaced by real code in effect-start/src/Start.ts. Same applies to
- * `Effect.try(fn)` short form.
+ * Same applies to `Effect.try(fn)` short form. A pipe that drops the error
+ * (`Effect.ignore`, `Effect.orElseSucceed`, `Effect.option`…) has no typed error to lose.
  */
+// A catch handler can rethrow the original error, so only combinators that always drop it count.
+const ERROR_DISCARDING = /^Effect\.(ignore|ignoreLogged|orElse|orElseSucceed|orDie|option)\b/
+
+/** `eff.pipe(..., Effect.ignore)` or `pipe(eff, ..., Effect.orElseSucceed(...))`: no typed error is kept to lose. */
+const pipeDiscardsError = (call: CallExpression): boolean => {
+  const { SyntaxKind } = loadTsMorph()
+  const parent = call.getParent()
+  let steps: Array<Node> = []
+  if (
+    parent?.getKind() === SyntaxKind.PropertyAccessExpression &&
+    (parent as PropertyAccessExpression).getName() === "pipe"
+  ) {
+    const pipeCall = parent.getParent()
+    if (pipeCall?.getKind() === SyntaxKind.CallExpression) steps = (pipeCall as CallExpression).getArguments()
+  } else if (parent?.getKind() === SyntaxKind.CallExpression) {
+    const outer = parent as CallExpression
+    if (outer.getExpression().getText() === "pipe" && outer.getArguments()[0] === call) {
+      steps = outer.getArguments().slice(1)
+    }
+  }
+  return steps.some((step) => ERROR_DISCARDING.test(step.getText()))
+}
+
 const checkTryPromiseWithoutCatch = (
   sf: SourceFile,
   ctx: SourceLintContext
@@ -1822,7 +1873,8 @@ const checkTryPromiseWithoutCatch = (
     // Object literal form { try, catch } — the recommended shape.
     if (k === "ObjectLiteralExpression") continue
     // Anything else (ArrowFunction / FunctionExpression / Identifier referencing a fn)
-    // is the short form — flag it.
+    // is the short form. Flag it unless its pipe drops the error.
+    if (pipeDiscardsError(call)) continue
     issues.push({
       rule: "tryPromise-without-catch",
       message: `${name}(fn) short form — thrown errors collapse to UnknownException; the typed error channel is lost.`,
