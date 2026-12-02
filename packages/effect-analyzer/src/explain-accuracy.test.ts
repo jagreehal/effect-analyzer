@@ -123,6 +123,35 @@ describe("explain accuracy", { timeout: 30_000 }, () => {
     expect(leafRenders).toBe(1)
   })
 
+  it("shows a forked repeat as background work with its schedule", async () => {
+    const ir = await Effect.runPromise(
+      analyze.source(`
+      import { Effect, Schedule } from "effect"
+      export const program = Effect.gen(function* () {
+        yield* Effect.promise(() => Promise.resolve()).pipe(Effect.repeat(Schedule.spaced(1000)), Effect.forkScoped)
+        return 1
+      })
+    `).named("program")
+    )
+    const explained = renderExplanation(ir)
+    expect(explained).toContain("Calls repeat(Schedule.spaced(1000))")
+    expect(explained).toContain("Runs the above in a background fiber (forkScoped)")
+    expect(explained).toContain("Concurrency: runs work in a background fiber")
+  })
+
+  it("names a returned object's members and keeps the steps that build its values", async () => {
+    const ir = await Effect.runPromise(
+      analyze.source(`
+      import { Effect, PubSub } from "effect"
+      export const program = Effect.gen(function* () {
+        const hub = yield* PubSub.unbounded<number>()
+        return { publish: (n: number) => PubSub.publish(hub, n), subscribe: PubSub.subscribe(hub) }
+      })
+    `).named("program")
+    )
+    expect(renderExplanation(ir)).toMatch(/Returns \{ publish, subscribe \}:\n\s+pubsub\.subscribe/)
+  })
+
   it("marks a type it had to cut", async () => {
     const type = (await explain("service")).split("\n").find((line) => line.trimStart().startsWith("Type:"))
     expect(type).toMatch(/…, never, Store>$/)

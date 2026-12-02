@@ -32,14 +32,14 @@ describe("streams and forks", { timeout: 30_000 }, () => {
   it("keeps a fork that runs a stream in the background", async () => {
     const ir = await program("listener")
     expect(fibers(ir).map((f) => f.operation)).toContain("forkScoped")
-    expect(renderExplanation(ir)).toContain("Concurrency: uses parallelism / racing")
+    expect(renderExplanation(ir)).toContain("Concurrency: runs work in a background fiber")
   })
 
   it("keeps the sink and the fork piped after it", async () => {
     const ir = await program("drainInBackground")
     expect(fibers(ir).map((f) => f.operation)).toContain("fork")
     expect(sinks(ir)).toContain("runDrain")
-    expect(renderExplanation(ir)).toContain("Concurrency: uses parallelism / racing")
+    expect(renderExplanation(ir)).toContain("Concurrency: runs work in a background fiber")
   })
 
   it("keeps a span piped after a stream's sink", async () => {
@@ -67,7 +67,7 @@ describe("streams and forks", { timeout: 30_000 }, () => {
   it("treats a bare fork operator in a pipe as a fork", async () => {
     const ir = await program("forkThenWork")
     expect(fibers(ir)[0]).toMatchObject({ operation: "forkScoped", isScoped: true })
-    expect(renderExplanation(ir)).toContain("Concurrency: uses parallelism / racing")
+    expect(renderExplanation(ir)).toContain("Concurrency: runs work in a background fiber")
   })
 
   it("reads Effect v4's forkDetach as a daemon fork", async () => {

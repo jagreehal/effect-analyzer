@@ -1705,10 +1705,10 @@ function analyzeStatement(
               init.getType().getCallSignatures().length > 0
           }
           if (
-            entries.length === 0 && returned.getKind() === SyntaxKind.ObjectLiteralExpression &&
+            returned.getKind() === SyntaxKind.ObjectLiteralExpression &&
             (returned as ObjectLiteralExpression).getProperties().some(isFunctionMember)
           ) {
-            // Name the members instead: their bodies are not steps of this program.
+            // Name the members; method bodies are not steps of this program, other member values stay beneath.
             const members = (returned as ObjectLiteralExpression).getProperties().map((p) =>
               "getName" in p && typeof p.getName === "function" ? p.getName() : "…"
             )
@@ -1716,7 +1716,8 @@ function analyzeStatement(
               id: generateId(),
               type: "terminal",
               terminalKind: "return",
-              displayName: `return { ${members.join(", ")} }`
+              displayName: `return { ${members.join(", ")} }`,
+              ...(entries.length > 0 ? { value: entries } : {})
             }
             ctx.stats.terminalCount++
             return [{ effect: objectReturn }]

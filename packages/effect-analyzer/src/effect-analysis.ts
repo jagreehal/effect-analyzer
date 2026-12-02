@@ -1604,9 +1604,11 @@ export const analyzeEffectCall = (
       ...(wrappedCall ? { wrappedCall } : {}),
       ...(wrappedAssignment ? { wrappedAssignment } : {})
     }
+    // A repeat is only as clear as its schedule, the last argument in both call forms.
+    const repeatSchedule = normalizedCallee.endsWith(".repeat") ? call.getArguments().at(-1)?.getText() : undefined
     const enrichedEffectNode: StaticEffectNode = {
       ...effectNode,
-      displayName: computeDisplayName(effectNode),
+      displayName: repeatSchedule ? `repeat(${repeatSchedule.replace(/\s+/g, " ")})` : computeDisplayName(effectNode),
       semanticRole: computeSemanticRole(effectNode)
     }
     return enrichedEffectNode

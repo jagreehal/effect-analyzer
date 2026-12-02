@@ -145,7 +145,8 @@ const SOURCE_RULE_DOCS_BASE = [
     domain: "source",
     severity: "warning",
     title: "Potentially Unbounded Schedule",
-    description: "Flags repeating schedule constructions without visible bounds.",
+    description:
+      "Flags repeating schedule constructions without visible bounds. A repeat forked into its own fiber runs until its scope closes and is not flagged.",
     example: "Schedule.forever"
   },
   {

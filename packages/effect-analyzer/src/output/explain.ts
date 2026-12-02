@@ -102,6 +102,7 @@ function shortLabel(node: StaticFlowNode): string {
 /** Track whether parallel/race nodes are encountered during a walk. */
 interface WalkState {
   hasParallelism: boolean
+  hasBackground?: boolean
   serviceCallsSeen: Set<string>
 }
 
@@ -460,7 +461,8 @@ export function explainNode(
       switch (node.terminalKind) {
         case "return": {
           if (node.value && node.value.length > 0) {
-            lines.push(`${pad}Returns:`)
+            const object = node.displayName?.startsWith("return {") ? ` ${node.displayName.slice(7)}` : ""
+            lines.push(`${pad}Returns${object}:`)
             for (const child of node.value) {
               lines.push(...explainNode(child, depth + 1, state))
             }
@@ -557,11 +559,16 @@ export function explainNode(
     // ----- fiber ------------------------------------------------------------
     case "fiber": {
       // A fork runs its effect beside the rest of the program.
-      if (node.operation.startsWith("fork")) state.hasParallelism = true
+      if (node.operation.startsWith("fork")) state.hasBackground = true
       const scopeNote = node.isDaemon ? " (daemon)" : node.isScoped ? " (scoped)" : ""
-      lines.push(`${pad}Fiber ${node.operation}${scopeNote}:`)
       if (node.fiberSource) {
+        lines.push(`${pad}Fiber ${node.operation}${scopeNote}:`)
         lines.push(...explainNode(node.fiberSource, depth + 1, state))
+      } else if (node.operation.startsWith("fork")) {
+        // Inside a pipe the fork applies to the steps above it.
+        lines.push(`${pad}Runs the above in a background fiber (${node.operation})`)
+      } else {
+        lines.push(`${pad}Fiber ${node.operation}${scopeNote}`)
       }
       break
     }
@@ -745,6 +752,8 @@ function renderProgram(program: StaticEffectProgram, _ir: StaticEffectIR): strin
   // Concurrency
   if (state.hasParallelism) {
     footer.push("  Concurrency: uses parallelism / racing")
+  } else if (state.hasBackground) {
+    footer.push("  Concurrency: runs work in a background fiber")
   } else {
     footer.push("  Concurrency: sequential (no parallelism)")
   }

@@ -1042,6 +1042,27 @@ describe("source-linter: schedule-unbounded", () => {
     )
     expect(issues.filter((i) => i.rule === "schedule-unbounded")).toEqual([])
   })
+
+  it("does not flag a repeat that runs in its own fiber", () => {
+    const { issues } = lintSourceCode(
+      `import { Effect, Schedule } from 'effect';
+       declare const sweep: () => Promise<void>;
+       export const piped = Effect.promise(sweep).pipe(Effect.repeat(Schedule.spaced(1000)), Effect.forkScoped);
+       export const nested = Effect.forkDaemon(Effect.repeat(Effect.promise(sweep), Schedule.spaced(1000)));
+       export const wrapped = Effect.forkScoped(Effect.promise(sweep).pipe(Effect.repeat(Schedule.spaced(1000))));`
+    )
+    expect(issues.filter((i) => i.rule === "schedule-unbounded")).toEqual([])
+  })
+
+  it("flags a repeat that the program waits on", () => {
+    const { issues } = lintSourceCode(
+      `import { Effect, Schedule } from 'effect';
+       declare const sweep: () => Promise<void>;
+       export const p = Effect.promise(sweep).pipe(Effect.repeat(Schedule.spaced(1000)));
+       export const forkedFirst = Effect.promise(sweep).pipe(Effect.forkScoped, Effect.repeat(Schedule.spaced(1000)));`
+    )
+    expect(issues.filter((i) => i.rule === "schedule-unbounded").length).toBe(2)
+  })
 })
 
 describe("source-linter: config-secret-without-redacted", () => {
@@ -1328,6 +1349,27 @@ describe("source-linter: array-push-spread", () => {
 })
 
 describe("source-linter: tryPromise-without-catch", () => {
+  it("does not flag a short form whose pipe drops the error", () => {
+    const { issues } = lintSourceCode(
+      `import { Effect, pipe } from 'effect';
+       declare const load: () => Promise<string>;
+       export const a = Effect.tryPromise(load).pipe(Effect.map((s) => s.length), Effect.orElseSucceed(() => 0));
+       export const b = Effect.tryPromise(load).pipe(Effect.ignore);
+       export const c = pipe(Effect.tryPromise(load), Effect.option);`
+    )
+    expect(issues.filter((i) => i.rule === "tryPromise-without-catch")).toEqual([])
+  })
+
+  it("flags a short form whose pipe keeps the error", () => {
+    const { issues } = lintSourceCode(
+      `import { Effect } from 'effect';
+       declare const load: () => Promise<string>;
+       export const p = Effect.tryPromise(load).pipe(Effect.mapError((e) => new Error(String(e))));
+       export const rethrown = Effect.tryPromise(load).pipe(Effect.catch((error) => Effect.fail(error)));`
+    )
+    expect(issues.filter((i) => i.rule === "tryPromise-without-catch").length).toBe(2)
+  })
+
   it("flags Effect.tryPromise(fn) short form", () => {
     const { issues } = lintSourceCode(
       `import { Effect } from 'effect';
