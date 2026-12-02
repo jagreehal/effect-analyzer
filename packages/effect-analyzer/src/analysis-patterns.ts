@@ -116,6 +116,18 @@ export const COLLECTION_PATTERNS = [
   ".validateWith"
 ]
 
+/**
+ * Fork operators passed bare to `.pipe` (`x.pipe(Effect.forkScoped)`), by the operation they perform.
+ * Effect v4 renamed fork to forkChild and forkDaemon to forkDetach.
+ */
+export const BARE_FORK_OPERATIONS: ReadonlyMap<string, "fork" | "forkScoped" | "forkDaemon"> = new Map([
+  ["Effect.fork", "fork"],
+  ["Effect.forkChild", "fork"],
+  ["Effect.forkScoped", "forkScoped"],
+  ["Effect.forkDaemon", "forkDaemon"],
+  ["Effect.forkDetach", "forkDaemon"]
+])
+
 export const FIBER_PATTERNS = [
   "Effect.fork",
   ".fork",

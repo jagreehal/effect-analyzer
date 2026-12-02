@@ -31,6 +31,7 @@ import type {
   SinkOperatorInfo,
   StaticChannelNode,
   StaticFlowNode,
+  StaticPipeNode,
   StaticSinkNode,
   StaticStreamNode,
   StreamOperatorInfo
@@ -120,7 +121,7 @@ export function analyzeStreamCall(
   warnings: Array<AnalysisWarning>,
   stats: AnalysisStats,
   serviceScope?: Map<string, string>
-): Effect.Effect<StaticStreamNode, AnalysisError> {
+): Effect.Effect<StaticStreamNode | StaticPipeNode, AnalysisError> {
   return Effect.gen(function*() {
     const args = call.getArguments()
     const { SyntaxKind } = loadTsMorph()
@@ -141,6 +142,25 @@ export function analyzeStreamCall(
         serviceScope
       )
 
+      // `s.pipe(Stream.runDrain, ...).pipe(...)`: the base already ran its sink, so it is an Effect.
+      // Keep it whole (its spans, its fork) and apply this pipe's operators as Effect transforms.
+      const ranSink = (n: StaticFlowNode): boolean =>
+        n.type === "stream" ? n.sink !== undefined : n.type === "pipe" && ranSink(n.initial)
+      if (ranSink(analyzedBase) && args.length > 0) {
+        const [piped] = yield* deps.analyzePipeTail(
+          analyzedBase,
+          baseExpr,
+          args,
+          sourceFile,
+          filePath,
+          opts,
+          warnings,
+          stats,
+          serviceScope
+        )
+        if (piped && (piped.type === "pipe" || piped.type === "stream")) return piped
+      }
+
       const effectiveSource = analyzedBase.type === "stream" ? analyzedBase.source : analyzedBase
       const pipeline = analyzedBase.type === "stream" ? [...analyzedBase.pipeline] : []
       let sink = analyzedBase.type === "stream" ? analyzedBase.sink : undefined
@@ -148,8 +168,15 @@ export function analyzeStreamCall(
         ? analyzedBase.backpressureStrategy
         : undefined
       let constructorType = analyzedBase.type === "stream" ? analyzedBase.constructorType : undefined
+      // Once a sink has run the stream, the pipe holds an Effect: later operators (`Effect.forkChild`,
+      // `Effect.withSpan`) apply to that Effect, not to the stream, so they go through the Effect pipe tail.
+      let afterSink: Array<Node> = []
 
-      for (const arg of args) {
+      for (const [i, arg] of args.entries()) {
+        if (sink && !arg.getText().startsWith("Stream.")) {
+          afterSink = args.slice(i)
+          break
+        }
         const analyzed = yield* deps.analyzeEffectExpression(
           arg,
           sourceFile,
@@ -194,11 +221,24 @@ export function analyzeStreamCall(
         ...(constructorType ? { constructorType } : {}),
         location: extractLocation(call, filePath, opts.includeLocations ?? false)
       }
-      return {
+      const enrichedStream: StaticStreamNode = {
         ...streamNode,
         displayName: computeDisplayName(streamNode),
         semanticRole: computeSemanticRole(streamNode)
       }
+      if (afterSink.length === 0) return enrichedStream
+      const [piped] = yield* deps.analyzePipeTail(
+        enrichedStream,
+        baseExpr,
+        afterSink,
+        sourceFile,
+        filePath,
+        opts,
+        warnings,
+        stats,
+        serviceScope
+      )
+      return piped && (piped.type === "pipe" || piped.type === "stream") ? piped : enrichedStream
     }
 
     const opName = callee.replace(/^Stream\./, "") || "unknown"

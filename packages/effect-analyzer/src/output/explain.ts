@@ -542,6 +542,8 @@ export function explainNode(
 
     // ----- fiber ------------------------------------------------------------
     case "fiber": {
+      // A fork runs its effect beside the rest of the program.
+      if (node.operation.startsWith("fork")) state.hasParallelism = true
       const scopeNote = node.isDaemon ? " (daemon)" : node.isScoped ? " (scoped)" : ""
       lines.push(`${pad}Fiber ${node.operation}${scopeNote}:`)
       if (node.fiberSource) {
