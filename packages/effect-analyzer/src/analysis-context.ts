@@ -14,8 +14,22 @@ export type AnalyzeEffectExpression = (
   serviceScope?: Map<string, string>
 ) => Effect.Effect<StaticFlowNode, AnalysisError>
 
+/** Applies pipe transforms to an analyzed base (see `analyzePipeTail` in effect-analysis). */
+export type AnalyzePipeTail = (
+  initial: StaticFlowNode,
+  baseExpr: Node,
+  transformArgs: ReadonlyArray<Node>,
+  sourceFile: SourceFile,
+  filePath: string,
+  opts: Required<AnalyzerOptions>,
+  warnings: Array<AnalysisWarning>,
+  stats: AnalysisStats,
+  serviceScope?: Map<string, string>
+) => Effect.Effect<ReadonlyArray<StaticFlowNode>, AnalysisError>
+
 export interface AnalysisContext {
   readonly analyzeEffectExpression: AnalyzeEffectExpression
+  readonly analyzePipeTail: AnalyzePipeTail
 }
 
 /**
@@ -23,10 +37,14 @@ export interface AnalysisContext {
  * lazy so module initialization order is not part of any analyzer interface.
  */
 export const createAnalysisContext = (
-  getAnalyze: () => AnalyzeEffectExpression
+  getAnalyze: () => AnalyzeEffectExpression,
+  getPipeTail: () => AnalyzePipeTail
 ): AnalysisContext => ({
   get analyzeEffectExpression() {
     return getAnalyze()
+  },
+  get analyzePipeTail() {
+    return getPipeTail()
   }
 })
 
@@ -41,6 +59,7 @@ export const withServiceScope = (
   serviceScope: Map<string, string> | undefined
 ): AnalysisContext =>
   serviceScope === undefined ? deps : {
+    analyzePipeTail: deps.analyzePipeTail,
     analyzeEffectExpression: (node, sourceFile, filePath, opts, warnings, stats, scope) =>
       deps.analyzeEffectExpression(node, sourceFile, filePath, opts, warnings, stats, scope ?? serviceScope)
   }

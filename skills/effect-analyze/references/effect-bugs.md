@@ -28,7 +28,7 @@ finds the simple form, when one exists.
    request after a fast second), a duplicate message is processed twice
    (`Queue`/`PubSub` redelivery, at-least-once consumers), a stream element
    arrives after the consumer moved on.
-5. **Fiber lifecycle.** `Effect.fork`/`forkDaemon`/`runFork` with no join,
+5. **Fiber lifecycle.** `Effect.fork`/`forkDaemon` (v4: `forkChild`/`forkDetach`)/`runFork` with no join,
    interrupt, or scope, so work outlives its phase and writes into the next.
    A fiber handle in a `Ref` replaced without interrupting the old fiber.
    `forkDaemon` where `forkScoped` was meant. [`fiber-potential-leak`,

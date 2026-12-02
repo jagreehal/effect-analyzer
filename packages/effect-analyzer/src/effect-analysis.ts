@@ -29,6 +29,7 @@ import {
 } from "./alias-resolution"
 import { bindAnalysisContext, createAnalysisContext } from "./analysis-context"
 import {
+  BARE_FORK_OPERATIONS,
   BUILT_IN_TYPE_NAMES,
   COLLECTION_PATTERNS,
   CONDITIONAL_PATTERNS,
@@ -116,7 +117,7 @@ import { getStaticChildren } from "./types"
  * (stream/channel/sink) that need to recurse. The getter resolves at call time,
  * which is after the module's top-level evaluation, so the export is in scope.
  */
-const analysisContext = createAnalysisContext(() => analyzeEffectExpression)
+const analysisContext = createAnalysisContext(() => analyzeEffectExpression, () => analyzePipeTail)
 
 const analyzeStreamCall = bindAnalysisContext(analysisContext, _analyzeStreamCall)
 const analyzeChannelCall = bindAnalysisContext(analysisContext, _analyzeChannelCall)
@@ -162,11 +163,21 @@ const SCHEMA_OPS = [
  * combinators — cheap, no type-checker needed.
  */
 const EFFECT_PIPE_OP_REGEX =
-  /^Effect\.(retry|retryOrElse|retryN|timeout(?:Fail|FailCause|Option|To)?|catch\w*|orElse|orElseSucceed|orElseFail|orElseFailWith|orDie|orDieWith|ignore|ignoreLogged|sandbox|unsandbox|flip|tap|tapBoth|tapDefect|tapError|tapErrorCause|tapErrorTag|mapError|mapBoth|withSpan|annotateLogs|annotateSpans|ensuring|ensuringWith|onError|onExit|onInterrupt|uninterruptible|interruptible|delay|repeat|repeatN|repeatOrElse|zip|zipLeft|zipRight|matchEffect|match)\s*(?:\(|$)/
+  /^Effect\.(fork|forkChild|forkScoped|forkDaemon|forkDetach|forkIn|retry|retryOrElse|retryN|timeout(?:Fail|FailCause|Option|To)?|catch\w*|orElse|orElseSucceed|orElseFail|orElseFailWith|orDie|orDieWith|ignore|ignoreLogged|sandbox|unsandbox|flip|tap|tapBoth|tapDefect|tapError|tapErrorCause|tapErrorTag|mapError|mapBoth|withSpan|annotateLogs|annotateSpans|ensuring|ensuringWith|onError|onExit|onInterrupt|uninterruptible|interruptible|delay|repeat|repeatN|repeatOrElse|zip|zipLeft|zipRight|matchEffect|match)\s*(?:\(|$)/
+
+// `x.pipe(Stream.runDrain, Effect.forkChild)`: the stream analyzer must see the pipe first so the sink is kept;
+// it hands operators after the sink back as Effect transformations.
+const isStreamMethodPipe = (call: CallExpression): boolean => {
+  const expr = call.getExpression()
+  if (expr.getKind() !== loadTsMorph().SyntaxKind.PropertyAccessExpression) return false
+  if ((expr as PropertyAccessExpression).getName() !== "pipe") return false
+  if ((expr as PropertyAccessExpression).getExpression().getText().startsWith("Stream.")) return true
+  return call.getArguments().some((arg) => arg.getText().startsWith("Stream."))
+}
 
 const pipeArgsIncludeEffectOp = (call: CallExpression): boolean => {
   for (const arg of call.getArguments()) {
-    if (EFFECT_PIPE_OP_REGEX.test(arg.getText())) return true
+    if (EFFECT_PIPE_OP_REGEX.test(unwrapExpression(arg).getText())) return true
   }
   return false
 }
@@ -248,6 +259,35 @@ export const analyzePipeChain = (
       serviceScope
     )
 
+    return yield* analyzePipeTail(
+      initial,
+      baseExpr,
+      transformArgs,
+      sourceFile,
+      filePath,
+      opts,
+      warnings,
+      stats,
+      serviceScope
+    )
+  })
+
+/**
+ * Applies a pipe's transforms to an already-analyzed base: error-handler normalization,
+ * `withSpan` folding and type flow. The stream analyzer hands it the operators after a sink.
+ */
+export const analyzePipeTail = (
+  initial: StaticFlowNode,
+  baseExpr: Node,
+  transformArgs: ReadonlyArray<Node>,
+  sourceFile: SourceFile,
+  filePath: string,
+  opts: Required<AnalyzerOptions>,
+  warnings: Array<AnalysisWarning>,
+  stats: AnalysisStats,
+  serviceScope?: Map<string, string>
+): Effect.Effect<ReadonlyArray<StaticFlowNode>, AnalysisError> =>
+  Effect.gen(function*() {
     const transformations: Array<StaticFlowNode> = []
     for (const arg of transformArgs) {
       if (arg) {
@@ -502,6 +542,30 @@ export const analyzeEffectExpression = (
             filePath,
             opts.includeLocations ?? false
           )
+        }
+      }
+      // `x.pipe(Effect.forkScoped)`: the operator is referenced, not called, but a pipe applies it.
+      // Anywhere else (`Effect.sync(() => Effect.forkChild)`) it is just a function value.
+      const bareFork = BARE_FORK_OPERATIONS.get(normalizeEffectCallee(text, sourceFile))
+      // Climb through `as`, `satisfies`, `!` and parens: `.pipe(Effect.forkChild as typeof Effect.forkChild)`.
+      let arg: Node = node
+      while (arg.getParent() && unwrapExpression(arg.getParent()!) === node) arg = arg.getParent()!
+      const parent = arg.getParent()
+      // `x.pipe(f)` applies every argument; `pipe(x, f)` takes its first argument as the input value.
+      const pipeCallee = parent?.getKind() === SyntaxKind.CallExpression
+        ? (parent as CallExpression).getExpression().getText()
+        : ""
+      const argIndex = pipeCallee ? (parent as CallExpression).getArguments().indexOf(arg) : -1
+      const appliedByPipe = (pipeCallee.endsWith(".pipe") && argIndex >= 0) ||
+        (pipeCallee === "pipe" && argIndex >= 1)
+      if (bareFork && appliedByPipe) {
+        return {
+          id: generateId(),
+          type: "fiber",
+          operation: bareFork,
+          isScoped: bareFork === "forkScoped",
+          isDaemon: bareFork === "forkDaemon",
+          location: extractLocation(node, filePath, opts.includeLocations ?? false)
         }
       }
       const objectText = (node as PropertyAccessExpression).getExpression().getText()
@@ -830,7 +894,7 @@ export const analyzeEffectCall = (
     // on a non-Effect-prefixed base like `serviceCall().pipe(Effect.retry(...))`.
     const isEffectMethodPipe = callee.endsWith(".pipe") &&
       callee !== "pipe" &&
-      (callee.startsWith("Effect.") || pipeArgsIncludeEffectOp(call))
+      (callee.startsWith("Effect.") || (pipeArgsIncludeEffectOp(call) && !isStreamMethodPipe(call)))
     if (
       (callee === "pipe" || isEffectMethodPipe) &&
       call.getArguments().length >= 1
@@ -866,9 +930,7 @@ export const analyzeEffectCall = (
         )
         if (nodes.length > 0 && nodes[0]) return nodes[0]
       }
-      const baseText = baseExpr.getText()
-      const baseCallOrExprText = baseCallText || baseText
-      if (baseText.startsWith("Stream.") || baseCallOrExprText.startsWith("Stream.")) {
+      if (baseCallText.startsWith("Stream.") || isStreamMethodPipe(call)) {
         return yield* analyzeStreamCall(
           call,
           "Stream.pipe",
@@ -1644,6 +1706,10 @@ const tryResolveServiceCall = (
   const objExpr = propAccess.getExpression()
   const methodName = propAccess.getName()
   const objectName = objExpr.getText()
+
+  // `.pipe` is Effect's Pipeable protocol (Effect, Stream, Layer, Option...), never a service method: the
+  // receiver's type is a data type, and naming it would list `Stream` as a required service.
+  if (methodName === "pipe") return undefined
 
   // Skip if first segment is a known Effect/JS namespace (resolve aliases first)
   const firstSegment = objectName.split(".")[0] ?? objectName

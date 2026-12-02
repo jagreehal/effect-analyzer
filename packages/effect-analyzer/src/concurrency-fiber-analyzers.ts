@@ -273,7 +273,8 @@ export function analyzeFiberCall(
     } else if (callee.includes("forkIn")) {
       operation = "forkIn"
     } else if (callee.includes("fork")) {
-      if (callee.includes("forkDaemon")) {
+      // Effect v4 renamed forkDaemon to forkDetach.
+      if (callee.includes("forkDaemon") || callee.includes("forkDetach")) {
         operation = "forkDaemon"
         isDaemon = true
       } else if (callee.includes("forkScoped")) {

@@ -126,5 +126,16 @@ export const pipeChainProgram = Effect.succeed(1).pipe(
   Effect.tap((n) => Effect.log(String(n))),
 );
 
+// A v4 service with a name of its own (`Logger` and `Config` above share names with Effect modules).
+export class Mailer extends Context.Service<
+  Mailer,
+  { readonly send: (to: string) => Effect.Effect<void> }
+>()('Mailer') {}
+
+export const mailerProgram = Effect.gen(function* () {
+  const mailer = yield* Mailer;
+  yield* mailer.send('ops@example.com');
+});
+
 // Single entrypoint for “analyze this file”
 export const kitchenSinkMain = genWithServices;
