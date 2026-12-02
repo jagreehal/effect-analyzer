@@ -516,6 +516,32 @@ export const analyzeProgramNode = (
 // Statement-Level Walker Helpers
 // =============================================================================
 
+/** Source on one line: comments drop and whitespace runs collapse, except inside string, template and regex literals. */
+function compactSourceText(node: Node): string {
+  const { SyntaxKind } = loadTsMorph()
+  const literalKinds = new Set([
+    SyntaxKind.StringLiteral,
+    SyntaxKind.NoSubstitutionTemplateLiteral,
+    SyntaxKind.TemplateHead,
+    SyntaxKind.TemplateMiddle,
+    SyntaxKind.TemplateTail,
+    SyntaxKind.RegularExpressionLiteral
+  ])
+  // Between literals, // and /* can only start comments.
+  const squash = (code: string) => code.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, " ").replace(/\s+/g, " ")
+  const text = node.getText()
+  const base = node.getStart()
+  let compact = ""
+  let at = 0
+  // Descendants come in source order, and literals never overlap.
+  for (const literal of node.getDescendants().filter((d) => literalKinds.has(d.getKind()))) {
+    const start = literal.getStart() - base
+    compact += squash(text.slice(at, start)) + text.slice(start, literal.getEnd() - base)
+    at = literal.getEnd() - base
+  }
+  return (compact + squash(text.slice(at))).trim()
+}
+
 /**
  * Check if a node is a function boundary that should NOT be descended into
  * when searching for generator yields.
@@ -1193,9 +1219,12 @@ function analyzeStatement(
               const declName = decl.getName()
               const lastEntry = yieldEntries[yieldEntries.length - 1]
               if (lastEntry) {
+                // `const x = (yield* a) !== b` binds the comparison, not a's value: keep what it binds.
+                const bindsYieldDirectly = unwrapExpression(init).getKind() === SyntaxKind.YieldExpression
                 yieldEntries[yieldEntries.length - 1] = {
                   ...lastEntry,
-                  variableName: lastEntry.variableName ?? declName
+                  variableName: lastEntry.variableName ?? declName,
+                  ...(bindsYieldDirectly ? {} : { bindingExpression: compactSourceText(init) })
                 }
               }
             }
@@ -1603,7 +1632,40 @@ function analyzeStatement(
             }
           }
 
-          const descendantCalls = expr.getDescendantsOfKind(SyntaxKind.CallExpression)
+          // A method of a returned object runs when it is called, not when this program runs.
+          const isInObjectMethod = (call: Node): boolean => {
+            for (
+              let prev: Node = call, node = call.getParent();
+              node && node !== expr;
+              prev = node, node = node.getParent()
+            ) {
+              const kind = node.getKind()
+              // A method or accessor is its own object member. A computed name is not part of its body: it runs now.
+              if (
+                kind === SyntaxKind.MethodDeclaration || kind === SyntaxKind.GetAccessor ||
+                kind === SyntaxKind.SetAccessor
+              ) {
+                const isName = prev === (node as unknown as { getNameNode(): Node }).getNameNode()
+                if (!isName && node.getParent()?.getKind() === SyntaxKind.ObjectLiteralExpression) return true
+                continue
+              }
+              if (!isFunctionBoundary(node)) continue
+              // A function value is a member through its property, past any parentheses or type assertions.
+              let owner = node.getParent()
+              while (
+                owner && (owner.getKind() === SyntaxKind.ParenthesizedExpression ||
+                  owner.getKind() === SyntaxKind.AsExpression || owner.getKind() === SyntaxKind.SatisfiesExpression ||
+                  owner.getKind() === SyntaxKind.TypeAssertionExpression)
+              ) owner = owner.getParent()
+              if (
+                owner?.getKind() === SyntaxKind.PropertyAssignment &&
+                owner.getParent()?.getKind() === SyntaxKind.ObjectLiteralExpression
+              ) return true
+            }
+            return false
+          }
+          const allCalls = expr.getDescendantsOfKind(SyntaxKind.CallExpression)
+          const descendantCalls = allCalls.filter((call) => !isInObjectMethod(call))
           for (const call of descendantCalls) {
             const analyzed = yield* analyzeEffectExpression(
               call,
@@ -1624,6 +1686,40 @@ function analyzeStatement(
               )
               if (!duplicate) entries.push(analyzed)
             }
+          }
+
+          const returned = unwrapExpression(expr)
+          const isFunctionMember = (member: Node): boolean => {
+            const kind = member.getKind()
+            if (
+              kind === SyntaxKind.MethodDeclaration || kind === SyntaxKind.GetAccessor ||
+              kind === SyntaxKind.SetAccessor
+            ) return true
+            // `{ read }` and `{ read: lookup }` are methods when their value is callable.
+            if (kind === SyntaxKind.ShorthandPropertyAssignment) return member.getType().getCallSignatures().length > 0
+            if (kind !== SyntaxKind.PropertyAssignment) return false
+            const init = (member as PropertyAssignment).getInitializer()
+            if (!init) return false
+            const value = unwrapExpression(init).getKind()
+            return value === SyntaxKind.ArrowFunction || value === SyntaxKind.FunctionExpression ||
+              init.getType().getCallSignatures().length > 0
+          }
+          if (
+            entries.length === 0 && returned.getKind() === SyntaxKind.ObjectLiteralExpression &&
+            (returned as ObjectLiteralExpression).getProperties().some(isFunctionMember)
+          ) {
+            // Name the members instead: their bodies are not steps of this program.
+            const members = (returned as ObjectLiteralExpression).getProperties().map((p) =>
+              "getName" in p && typeof p.getName === "function" ? p.getName() : "…"
+            )
+            const objectReturn: StaticTerminalNode = {
+              id: generateId(),
+              type: "terminal",
+              terminalKind: "return",
+              displayName: `return { ${members.join(", ")} }`
+            }
+            ctx.stats.terminalCount++
+            return [{ effect: objectReturn }]
           }
 
           if (entries.length === 0) {

@@ -164,6 +164,8 @@ export interface StaticGeneratorNode extends StaticBaseNode {
   /** Variables yielded in the generator */
   readonly yields: Array<{
     readonly variableName?: string | undefined
+    /** The initializer's source when the yield is only part of it, e.g. `(yield* get(k)) !== epoch` */
+    readonly bindingExpression?: string | undefined
     readonly effect: StaticFlowNode
   }>
   /** Final return value */
