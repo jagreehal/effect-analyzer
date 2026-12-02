@@ -111,11 +111,12 @@ export function effectTypeSignatureFromTypeText(
   typeText: string
 ): EffectTypeSignature | undefined {
   const clean = (s: string) =>
-    s
-      .replace(/import\([^)]+\)\./g, "")
-      .replace(/typeof\s+/g, "")
-      .trim()
-      .substring(0, 200)
+    limitTypeText(
+      s
+        .replace(/import\([^)]+\)\./g, "")
+        .replace(/typeof\s+/g, "")
+        .trim()
+    )
 
   // Try 3-param: Effect<A, E, R>
   const match3 = EFFECT_TYPE_REGEX_3.exec(typeText)
@@ -432,6 +433,9 @@ const extractTypeArguments = (type: Type): [Type, Type, Type] | undefined => {
   }
 }
 
+/** Types longer than this are cut, with a marker so the cut can't be read as the type. */
+const limitTypeText = (s: string): string => (s.length > 200 ? `${s.slice(0, 200)}…` : s)
+
 /**
  * Convert a Type to a readable string
  */
@@ -439,10 +443,11 @@ const typeToString = (type: Type): string => {
   const text = type.getText()
 
   // Clean up the type string
-  return text
-    .replace(/import\([^)]+\)\./g, "") // Remove import paths
-    .replace(/typeof\s+/g, "") // Remove typeof
-    .substring(0, 200) // Limit length
+  return limitTypeText(
+    text
+      .replace(/import\([^)]+\)\./g, "") // Remove import paths
+      .replace(/typeof\s+/g, "") // Remove typeof
+  )
 }
 
 // =============================================================================
@@ -676,11 +681,12 @@ export const formatTypeSignature = (sig: EffectTypeSignature): string => {
 // =============================================================================
 
 const cleanTypeArg = (s: string): string =>
-  s
-    .replace(/import\([^)]+\)\./g, "")
-    .replace(/typeof\s+/g, "")
-    .trim()
-    .substring(0, 200)
+  limitTypeText(
+    s
+      .replace(/import\([^)]+\)\./g, "")
+      .replace(/typeof\s+/g, "")
+      .trim()
+  )
 
 /** Regexes for type args when Type API has no type arguments */
 const STREAM_TYPE_REGEX = /Stream<([^,]+),\s*([^,]+),\s*([^>]+)>/

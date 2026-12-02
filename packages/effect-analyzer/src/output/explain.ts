@@ -128,6 +128,12 @@ function explainSource(source: StaticFlowNode, depth: number, state: WalkState):
 /**
  * Recursively walks a `StaticFlowNode` and produces indented description lines.
  */
+/** A branch with no steps reads as "Unless", so no empty "If" line is left behind. */
+const ifElse = (pad: string, label: string, onTrue: Array<string>, onFalse: Array<string>): Array<string> =>
+  onTrue.length === 0 && onFalse.length > 0
+    ? [`${pad}Unless ${label}:`, ...onFalse]
+    : [`${pad}If ${label}:`, ...onTrue, ...(onFalse.length > 0 ? [`${pad}Else:`, ...onFalse] : [])]
+
 export function explainNode(
   node: StaticFlowNode,
   depth: number,
@@ -223,6 +229,14 @@ export function explainNode(
     // ----- generator --------------------------------------------------------
     case "generator": {
       for (const y of node.yields) {
+        if (y.variableName && y.bindingExpression !== undefined) {
+          // The binding is the step; what the yielded effect does stays beneath it.
+          lines.push(
+            `${pad}${y.variableName} = ${truncateDisplayText(y.bindingExpression, DEFAULT_LABEL_MAX)}`,
+            ...explainNode(y.effect, depth + 1, state)
+          )
+          continue
+        }
         const childLines = explainNode(y.effect, depth, state)
         // If variableName and the displayName already contains it (e.g. "logger <- Logger"),
         // skip adding it again. Otherwise prefix with "varName = ..."
@@ -381,27 +395,27 @@ export function explainNode(
     // ----- conditional ------------------------------------------------------
     case "conditional": {
       const label = node.conditionLabel ?? node.condition
-      lines.push(`${pad}If ${label}:`)
-      lines.push(...explainNode(node.onTrue, depth + 1, state))
-      if (node.onFalse) {
-        lines.push(`${pad}Else:`)
-        lines.push(...explainNode(node.onFalse, depth + 1, state))
-      }
+      lines.push(
+        ...ifElse(
+          pad,
+          label,
+          explainNode(node.onTrue, depth + 1, state),
+          node.onFalse ? explainNode(node.onFalse, depth + 1, state) : []
+        )
+      )
       break
     }
 
     // ----- decision ---------------------------------------------------------
     case "decision": {
-      lines.push(`${pad}If ${node.condition}:`)
-      for (const child of node.onTrue) {
-        lines.push(...explainNode(child, depth + 1, state))
-      }
-      if (node.onFalse && node.onFalse.length > 0) {
-        lines.push(`${pad}Else:`)
-        for (const child of node.onFalse) {
-          lines.push(...explainNode(child, depth + 1, state))
-        }
-      }
+      lines.push(
+        ...ifElse(
+          pad,
+          node.condition,
+          node.onTrue.flatMap((child) => explainNode(child, depth + 1, state)),
+          (node.onFalse ?? []).flatMap((child) => explainNode(child, depth + 1, state))
+        )
+      )
       break
     }
 
