@@ -345,7 +345,7 @@ ${results.map((r, i) => stepSection(r, i)).join("\n")}
         fontFamily: '"DM Mono", monospace',
         fontSize: '13px',
       },
-      flowchart: { curve: 'basis', padding: 16, htmlLabels: true, useMaxWidth: true },
+      flowchart: { padding: 16, htmlLabels: true, useMaxWidth: true },
     });
     window.addEventListener('scroll', () => {
       const p = Math.min(window.scrollY / (document.documentElement.scrollHeight - window.innerHeight), 1);

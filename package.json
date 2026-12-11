@@ -24,7 +24,7 @@
   },
   "devDependencies": {
     "@changesets/cli": "^3.1.0",
-    "dprint": "^0.65.0",
-    "turbo": "^2.11.13"
+    "dprint": "^0.66.3",
+    "turbo": "^2.11.14"
   }
 }
