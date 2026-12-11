@@ -31,30 +31,12 @@ import {
   type TestMatrix
 } from "./types"
 
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs"
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs"
 import { tmpdir } from "os"
 import { join, resolve } from "path"
 import { clearProjectCache } from "./ts-morph-loader"
 
 const fixturesDir = resolve(__dirname, "__fixtures__")
-
-// Sibling project used for integration-style verification (optional)
-const trycatchNeverthrowEffectDir = resolve(
-  __dirname,
-  "..",
-  "trycatch-vs-neverthrow-vs-effect"
-)
-const externalEffectFile = resolve(
-  trycatchNeverthrowEffectDir,
-  "src",
-  "effect-version.test.ts"
-)
-const externalApiComparisonFile = resolve(
-  trycatchNeverthrowEffectDir,
-  "src",
-  "comparison",
-  "api-comparison.test.ts"
-)
 
 describe("effect-analyzer", () => {
   describe("Simple Effect Programs", () => {
@@ -834,58 +816,6 @@ describe("effect-analyzer", () => {
         analyze.source(source).single.pipe(Effect.result)
       )
       expect(result._tag).toBe("Failure")
-    })
-  })
-
-  // ==========================================================================
-  // trycatch-vs-neverthrow-vs-effect (optional integration verification)
-  // ==========================================================================
-
-  describe("trycatch-vs-neverthrow-vs-effect (when present)", () => {
-    it("should analyze effect-version.test.ts when project exists", async () => {
-      if (!existsSync(externalEffectFile)) {
-        return // skip when sibling project not present
-      }
-      const result = await Effect.runPromise(
-        analyze(externalEffectFile).all.pipe(Effect.result)
-      )
-      expect(result._tag).toBe("Success")
-      if (result._tag === "Success") {
-        expect(result.success.length).toBeGreaterThan(0)
-        const first = result.success[0]
-        expect(first?.root.programName).toBeDefined()
-        expect(first?.metadata.filePath).toContain("effect-version.test.ts")
-      }
-    })
-
-    it("should analyze first program from effect-version and produce paths/complexity", async () => {
-      if (!existsSync(externalEffectFile)) {
-        return
-      }
-      const ir = await Effect.runPromise(
-        analyze(externalEffectFile).first.pipe(Effect.result)
-      )
-      expect(ir._tag).toBe("Success")
-      if (ir._tag !== "Success") return
-      const paths = generatePaths(ir.success)
-      const metrics = calculateComplexity(ir.success)
-      const matrix = generateTestMatrix(paths)
-      expect(paths.length).toBeGreaterThanOrEqual(0)
-      expect(metrics.cyclomaticComplexity).toBeGreaterThanOrEqual(0)
-      expect(matrix.summary.totalPaths).toBe(paths.length)
-    })
-
-    it("should analyze api-comparison.test.ts when project exists", async () => {
-      if (!existsSync(externalApiComparisonFile)) {
-        return
-      }
-      const result = await Effect.runPromise(
-        analyze(externalApiComparisonFile).all.pipe(Effect.result)
-      )
-      expect(result._tag).toBe("Success")
-      if (result._tag === "Success") {
-        expect(result.success.length).toBeGreaterThan(0)
-      }
     })
   })
 

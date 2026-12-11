@@ -174,13 +174,10 @@ function tryResolveGenericFromInnerExpression(
         }
       }
       // For curried calls: Effect.withSpan("name")(effect) — check the argument
-      const args = call.getArguments()
-      if (args.length > 0) {
-        for (const arg of args) {
-          const argSig = extractEffectTypeSignature(arg, typeChecker)
-          if (argSig && !/^[A-Z]$/.test(argSig.errorType)) {
-            return { errorType: argSig.errorType }
-          }
+      for (const arg of call.getArguments()) {
+        const argSig = extractEffectTypeSignature(arg, typeChecker)
+        if (argSig && !/^[A-Z]$/.test(argSig.errorType)) {
+          return { errorType: argSig.errorType }
         }
       }
     }

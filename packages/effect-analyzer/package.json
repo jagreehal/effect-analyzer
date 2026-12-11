@@ -103,30 +103,30 @@
     }
   },
   "dependencies": {
-    "@effect/tsgo": "0.74.1",
-    "@statelyai/graph": "2.7.0",
+    "@effect/tsgo": "0.76.2",
+    "@statelyai/graph": "2.7.1",
     "semver": "7.8.6",
     "ts-morph": "^28.0.0",
     "tsx": "4.23.15",
     "typescript": "7.0.2"
   },
   "optionalDependencies": {
-    "@modelcontextprotocol/server": "^2.4.0",
+    "@modelcontextprotocol/server": "^2.5.0",
     "vscode-languageserver": "^11.0.2",
     "vscode-languageserver-textdocument": "^1.0.16",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@modelcontextprotocol/client": "^2.4.0",
+    "@modelcontextprotocol/client": "^2.5.0",
     "@stryker-mutator/core": "10.1.1",
     "@stryker-mutator/vitest-runner": "10.1.1",
     "@total-typescript/ts-reset": "^0.6.1",
     "@typeonce/effect-machine": "0.48.0",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@types/semver": "7.8.0",
     "@xstate/effect": "1.0.0-alpha.12",
-    "effect": "4.1.7",
-    "oxlint": "1.95.0",
+    "effect": "4.2.1",
+    "oxlint": "1.97.0",
     "oxlint-tsgolint": "7.0.2009",
     "ts-morph": "^28.0.0",
     "tsup": "^9.0.0",
