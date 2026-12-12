@@ -1,5 +1,11 @@
 # effect-analyzer
 
+## 4.4.4
+
+### Patch Changes
+
+- d83110e: Update `@effect/tsgo` to 0.76.2 and `effect` to 4.2.1. Projects on `@effect/tsgo` 0.76.2 install one copy.
+
 ## 4.4.3
 
 ### Patch Changes
