@@ -1,5 +1,11 @@
 # effect-analyzer
 
+## 4.4.5
+
+### Patch Changes
+
+- e9df610: Read error types and required services from the effect a `run*` entrypoint runs. This covers `Effect.runPromise(localEffect)`, inline pipes, and pipes that end in `Effect.runPromise` or `Effect.runPromiseWith(context)`. Run detection matches the invoked method name, and required services also come from requirement types such as `Db | Mailer`.
+
 ## 4.4.4
 
 ### Patch Changes
