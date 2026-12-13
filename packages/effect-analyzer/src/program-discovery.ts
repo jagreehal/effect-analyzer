@@ -313,21 +313,60 @@ const DISCOVERY_CONFIDENCE_RANK: Record<DiscoveryConfidence, number> = {
   high: 2
 }
 
-const isRunCall = (call: CallExpression): boolean => {
-  const exprText = call.getExpression().getText()
-  return (
-    exprText.includes(".runPromise") ||
-    exprText.includes(".runPromiseExit") ||
-    exprText.includes(".runSync") ||
-    exprText.includes(".runSyncExit") ||
-    exprText.includes(".runFork") ||
-    exprText.includes(".runCallback") ||
-    exprText.includes(".runMain") ||
-    exprText.includes("Runtime.runPromise") ||
-    exprText.includes("Runtime.runSync") ||
-    exprText.includes("Runtime.runFork")
-  )
+const RUN_METHOD_NAMES = new Set([
+  "runPromise",
+  "runPromiseExit",
+  "runSync",
+  "runSyncExit",
+  "runFork",
+  "runCallback",
+  "runMain"
+])
+
+const getPipeEndingWith = (call: CallExpression): CallExpression | undefined => {
+  const { SyntaxKind } = loadTsMorph()
+  const parent = call.getParent()
+  if (parent?.getKind() !== SyntaxKind.CallExpression) return undefined
+  const pipeCall = parent as CallExpression
+  const args = pipeCall.getArguments()
+  return invokedName(pipeCall.getExpression()) === "pipe" && args[args.length - 1] === call ? pipeCall : undefined
 }
+
+// Effect.gen(...).pipe(...) is analyzed as the generator program
+const isPipeOnGen = (pipeCall: CallExpression): boolean => {
+  const { SyntaxKind } = loadTsMorph()
+  const callee = pipeCall.getExpression()
+  if (callee.getKind() !== SyntaxKind.PropertyAccessExpression) return false
+  const receiver = (callee as PropertyAccessExpression).getExpression()
+  return receiver.getKind() === SyntaxKind.CallExpression &&
+    (receiver as CallExpression).getExpression().getText().endsWith(".gen")
+}
+
+const isRunMethodName = (name: string): boolean =>
+  RUN_METHOD_NAMES.has(name) || RUN_METHOD_NAMES.has(name.replace(/With$/, ""))
+
+/** The name a callee invokes: Effect.runPromise -> "runPromise", pipe -> "pipe". */
+export const invokedName = (callee: Node): string | undefined => {
+  const { SyntaxKind } = loadTsMorph()
+  if (callee.getKind() === SyntaxKind.PropertyAccessExpression) {
+    return (callee as PropertyAccessExpression).getName()
+  }
+  if (callee.getKind() === SyntaxKind.Identifier) return callee.getText()
+  return undefined
+}
+
+const isRunCallee = (callee: Node): boolean => {
+  const name = invokedName(callee)
+  return name !== undefined && isRunMethodName(name)
+}
+
+/** Effect.runPromise, or a configured form: Effect.runPromiseWith(context), Runtime.runPromise(runtime). */
+export const isRunFunction = (expr: Node): boolean => {
+  const { SyntaxKind } = loadTsMorph()
+  return isRunCallee(expr.getKind() === SyntaxKind.CallExpression ? (expr as CallExpression).getExpression() : expr)
+}
+
+const isRunCall = (call: CallExpression): boolean => isRunCallee(call.getExpression())
 
 /**
  * Check if a function-like node's body contains runMain/runPromise/runSync/runFork.
@@ -389,16 +428,7 @@ export function isRuntimeCurriedForm(call: CallExpression): boolean {
   if (expr.getKind() !== SyntaxKind.CallExpression) return false
   const innerCall = expr as CallExpression
   if (innerCall.getArguments().length !== 1) return false
-  const innerExprText = innerCall.getExpression().getText()
-  return (
-    innerExprText.includes(".runPromise") ||
-    innerExprText.includes(".runSync") ||
-    innerExprText.includes(".runFork") ||
-    innerExprText.includes(".runCallback") ||
-    innerExprText.includes("Runtime.runPromise") ||
-    innerExprText.includes("Runtime.runSync") ||
-    innerExprText.includes("Runtime.runFork")
-  )
+  return isRunCallee(innerCall.getExpression())
 }
 
 // =============================================================================
@@ -845,6 +875,21 @@ export const findEffectPrograms = (
     }
 
     if ((isRunCall(call) || isRuntimeCurriedForm(call)) && !seenCallStarts.has(callStart)) {
+      seenCallStarts.add(callStart)
+      // effect.pipe(..., Effect.runPromiseWith(context)): the pipe is the program
+      const pipeCall = getPipeEndingWith(call)
+      if (pipeCall) {
+        if (!seenCallStarts.has(pipeCall.getStart()) && !isPipeOnGen(pipeCall)) {
+          programs.push({
+            name: extractProgramName(pipeCall) ?? `run-${programs.length + 1}`,
+            node: pipeCall,
+            type: "run",
+            ...buildDiscoveryInfo("high", "pipe ending in a run* call")
+          })
+          seenCallStarts.add(pipeCall.getStart())
+        }
+        continue
+      }
       const name = extractProgramName(call) ?? `run-${programs.length + 1}`
       programs.push({
         name,
@@ -852,7 +897,6 @@ export const findEffectPrograms = (
         type: "run",
         ...buildDiscoveryInfo("high", "recognized Runtime/Effect run* entrypoint")
       })
-      seenCallStarts.add(callStart)
     }
   }
 
@@ -927,13 +971,7 @@ export const findEffectPrograms = (
       const lastArg = args[args.length - 1]
       if (!lastArg) continue
 
-      const lastArgText = lastArg.getText()
-      const isRunTerminated = lastArgText.includes(".runMain") ||
-        lastArgText.includes(".runPromise") ||
-        lastArgText.includes(".runSync") ||
-        lastArgText.includes(".runFork")
-
-      if (isRunTerminated) {
+      if (isRunFunction(lastArg)) {
         let baseName: string | undefined
         if (calleeExpr.getKind() === SyntaxKind.PropertyAccessExpression) {
           const propAccess = calleeExpr as PropertyAccessExpression

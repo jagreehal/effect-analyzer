@@ -188,16 +188,18 @@ function tryResolveGenericFromInnerExpression(
 }
 
 /**
- * Extract Effect type signature from a node
+ * Extract Effect type signature from a node, or from `type` when the caller
+ * already resolved it (e.g. the input of a pipe's run terminator).
  */
 export const extractEffectTypeSignature = (
   node: Node,
-  _typeChecker: TypeChecker
+  _typeChecker: TypeChecker,
+  type?: Type
 ): EffectTypeSignature | undefined => {
   // Get the type of the node (can throw when type checker is unavailable)
   let nodeType
   try {
-    nodeType = node.getType()
+    nodeType = type ?? node.getType()
   } catch {
     return undefined
   }
@@ -214,9 +216,8 @@ export const extractEffectTypeSignature = (
     const [aType, eType, rType] = typeArgs
     const errorTypeStr = typeToString(eType)
 
-    // If errorType is a single-letter type parameter (e.g. "E"), try to resolve
-    // from the call's inner expression type
-    if (/^[A-Z]$/.test(errorTypeStr)) {
+    // An unresolved type parameter (e.g. "E"): resolve it from the call's inner expression
+    if (eType.isTypeParameter()) {
       const resolved = tryResolveGenericFromInnerExpression(node, _typeChecker)
       if (resolved) {
         return withErrorTags(
@@ -381,7 +382,7 @@ function tryExtractFromCalleeReturnType(node: Node): EffectTypeSignature | undef
 /**
  * Check if a type is an Effect type
  */
-const isEffectType = (type: Type): boolean => {
+export const isEffectType = (type: Type): boolean => {
   const symbol = type.getSymbol()
   const typeText = type.getText()
 
@@ -456,12 +457,13 @@ const typeToString = (type: Type): string => {
  */
 export const extractServiceRequirements = (
   node: Node,
-  _typeChecker: TypeChecker
+  _typeChecker: TypeChecker,
+  type?: Type
 ): Array<ServiceRequirement> => {
   const requirements: Array<ServiceRequirement> = []
 
-  // Try to get the type - first from the node, then from type annotation
-  let nodeType = node.getType()
+  // Try to get the type - first from `type`, then the node, then its type annotation
+  let nodeType = type ?? node.getType()
   let locationNode: Node = node
 
   // If node type doesn't have the required info, try to get declared type from variable
@@ -488,7 +490,7 @@ export const extractServiceRequirements = (
   if (!rType) return requirements
 
   // Extract individual services from the Context type
-  const services = extractServicesFromContext(rType)
+  const services = extractServicesFromRequirements(rType)
 
   for (const service of services) {
     const sourceFile = locationNode.getSourceFile()
@@ -524,41 +526,22 @@ const extractRequirementsType = (type: Type): Type | undefined => {
 /**
  * Extract individual service types from a Context type
  */
-const extractServicesFromContext = (contextType: Type): Array<{ id: string; typeName: string }> => {
+// R is Context<Svc> in an annotation, or lists the service types directly: Db | Mailer
+const extractServicesFromRequirements = (requirementsType: Type): Array<{ id: string; typeName: string }> => {
+  const contextTags = splitTopLevelUnion(requirementsType.getText())
+    .map((part) => /Context<([^>]+)>/.exec(part)?.[1])
+    .filter((tag): tag is string => tag !== undefined)
+  if (contextTags.length > 0) {
+    return contextTags.map((typeName) => ({ id: extractTagIdentifier(typeName), typeName }))
+  }
+
+  const members = requirementsType.isUnion() ? requirementsType.getUnionTypes() : [requirementsType]
   const services: Array<{ id: string; typeName: string }> = []
-
-  // Check if it's Context<Tag>
-  const typeText = contextType.getText()
-
-  // Try to extract Tag identifier from Context<Tag>
-  const contextMatch = /Context<([^>]+)>/.exec(typeText)
-  if (contextMatch) {
-    const tagType = contextMatch[1]!
-    services.push({
-      id: extractTagIdentifier(tagType),
-      typeName: tagType
-    })
+  for (const member of members) {
+    if (member.isTypeParameter() || member.isAny() || member.isUnknown()) continue
+    const typeName = typeToString(member)
+    if (typeName !== "never" && typeName !== "{}") services.push({ id: extractTagIdentifier(typeName), typeName })
   }
-
-  // Check for intersection types (Context<A> | Context<B>)
-  if (typeText.includes("|")) {
-    const parts = splitTopLevelUnion(typeText)
-    for (const part of parts) {
-      const match = /Context<([^>]+)>/.exec(part)
-      if (match) {
-        services.push({
-          id: extractTagIdentifier(match[1]!),
-          typeName: match[1]!
-        })
-      }
-    }
-  }
-
-  // Check for never type (no requirements)
-  if (typeText === "never" || typeText === "{}") {
-    return []
-  }
-
   return services
 }
 

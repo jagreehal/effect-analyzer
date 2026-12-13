@@ -60,8 +60,9 @@ import {
   unwrapExpression
 } from "./analysis-utils"
 import { analyzeEffectCall, analyzeEffectExpression, analyzePipeChain } from "./effect-analysis"
-import { extractServiceDefinitionsFromFile, getWorkflowBodyNodeForRunCall } from "./program-discovery"
+import { extractServiceDefinitionsFromFile, getWorkflowBodyNodeForRunCall, isRunFunction } from "./program-discovery"
 import { resolveRetryPolicy } from "./retry-timeout-analyzers"
+import { getRunEffectType } from "./run-entrypoint"
 import { loadTsMorph } from "./ts-morph-loader"
 import { extractEffectTypeSignature, extractServiceRequirements } from "./type-extractor"
 import type {
@@ -120,8 +121,9 @@ export const analyzeProgram = (
     // (see the 'generator' case), so its type is the pipe's, not the gen's.
     const typedNode = (program.type === "generator" ? findOuterPipeOnGen(program.node as CallExpression) : undefined) ??
       program.node
-    const typeSignature = extractEffectTypeSignature(typedNode, typeChecker)
-    const requiredServices = extractServiceRequirements(typedNode, typeChecker)
+    const runEffectType = getRunEffectType(typedNode)
+    const typeSignature = extractEffectTypeSignature(typedNode, typeChecker, runEffectType)
+    const requiredServices = extractServiceRequirements(typedNode, typeChecker, runEffectType)
 
     const root: StaticEffectProgram = {
       id: generateId(),
@@ -2304,12 +2306,7 @@ export function analyzeRunEntrypointExpression(
   const args = call.getArguments()
   const lastArg = args[args.length - 1]
   if (!lastArg) return Effect.succeed(Option.none())
-  const lastArgText = lastArg.getText()
-  const isRunTerminated = lastArgText.includes(".runMain") ||
-    lastArgText.includes(".runPromise") ||
-    lastArgText.includes(".runSync") ||
-    lastArgText.includes(".runFork")
-  if (!isRunTerminated) return Effect.succeed(Option.none())
+  if (!isRunFunction(lastArg)) return Effect.succeed(Option.none())
   return Effect.map(
     analyzePipeChain(call, sourceFile, filePath, opts, warnings, stats),
     (nodes) => Option.some(nodes)
