@@ -314,7 +314,11 @@ export const runAnalysis = (
       "mermaid-causes": (ir) => renderCausesMermaid(ir, { direction: options.direction ?? "TB" }),
       "mermaid-concurrency": (ir) => renderConcurrencyMermaid(ir, { direction: options.direction ?? "TB" }),
       "mermaid-timeline": (ir) => renderTimelineMermaid(ir),
-      "mermaid-layers": (ir) => renderLayersMermaid(ir, { direction: options.direction ?? "TB" }),
+      "mermaid-layers": (ir) =>
+        renderLayersMermaid(ir, {
+          direction: options.direction ?? "TB",
+          ...(options.detail ? { detail: options.detail } : {})
+        }),
       "mermaid-retry": (ir) => renderRetryMermaid(ir, { direction: options.direction ?? "LR" }),
       "mermaid-testability": (ir) => renderTestabilityMermaid(ir, { direction: options.direction ?? "LR" }),
       "mermaid-dataflow": (ir) => renderDataflowMermaid(ir, { direction: options.direction ?? "LR" })
@@ -495,7 +499,12 @@ export const runAnalysis = (
         // on their own, yet they are exactly what this view draws. An explicit
         // --program still narrows it to that one program.
         const layerIrs = options.program !== undefined ? filteredIrs : irs
-        output = joinDiagrams([renderProgramsLayersMermaid(layerIrs, { direction: options.direction ?? "TB" })])
+        output = joinDiagrams([
+          renderProgramsLayersMermaid(layerIrs, {
+            direction: options.direction ?? "TB",
+            ...(options.detail ? { detail: options.detail } : {})
+          })
+        ])
         break
       }
       case "mermaid-retry": {

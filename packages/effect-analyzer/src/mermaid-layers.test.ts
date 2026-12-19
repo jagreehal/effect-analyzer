@@ -99,9 +99,134 @@ describe("renderLayersMermaid", () => {
 
     const ir = makeIR([parentLayer, childLayer])
 
-    const result = renderLayersMermaid(ir)
+    const result = renderLayersMermaid(ir, { detail: "verbose" })
     expect(result).toContain("-->|merge|")
     expect(result).toContain("fill:#F3E5F5")
+  })
+
+  it("folds the calls inside a layer into it, and joins it to a layer written elsewhere", () => {
+    const location = { filePath: "layers.ts", line: 1, column: 0, offset: 10 }
+    const child = makeLayerNode({ id: "layer-child", name: "ChildLayer", provides: ["ChildService"], location })
+    const parent = makeLayerNode({
+      id: "layer-parent",
+      name: "ParentLayer",
+      provides: ["ParentService"],
+      isMerged: true,
+      operations: [
+        { ...child, id: "layer-child-use" },
+        makeLayerNode({ id: "layer-inline", operation: "succeed", provides: ["ParentService"] })
+      ]
+    })
+
+    const result = renderLayersMermaid(makeIR([parent, child]))
+    expect(result).toContain("layer_parent -->|merge| layer_child")
+    expect(result).not.toMatch(/layer_inline|layer_child_use/)
+    expect(renderLayersMermaid(makeIR([parent, child]), { detail: "verbose" })).toContain("layer_inline")
+  })
+
+  it("draws each call of a layer factory as its own layer", () => {
+    const factoryLocation = { filePath: "layers.ts", line: 1, column: 0, offset: 10 }
+    const first = makeLayerNode({
+      id: "first-dependency",
+      provides: ["FirstService"],
+      location: { ...factoryLocation, offset: 20 }
+    })
+    const second = makeLayerNode({
+      id: "second-dependency",
+      provides: ["SecondService"],
+      location: { ...factoryLocation, offset: 30 }
+    })
+    const result = renderLayersMermaid(makeIR([
+      first,
+      second,
+      makeLayerNode({
+        id: "first-invocation",
+        provides: ["FirstService"],
+        location: factoryLocation,
+        operations: [{ ...first, id: "first-dependency-use" }]
+      }),
+      makeLayerNode({
+        id: "second-invocation",
+        provides: ["SecondService"],
+        location: factoryLocation,
+        operations: [{ ...second, id: "second-dependency-use" }]
+      })
+    ]))
+
+    expect(result.match(/^ {2}\w+\["/gm)).toHaveLength(4)
+    expect(result).toContain("first_invocation -->|uses| first_dependency")
+    expect(result).toContain("second_invocation -->|uses| second_dependency")
+    expect(result).toContain("second_invocation -->|provides| SecondService")
+  })
+
+  it("links a merge to the factory invocation it uses", () => {
+    const location = { filePath: "layers.ts", line: 1, column: 0, offset: 10 }
+    const first = makeLayerNode({ id: "first-invocation", location, provides: ["FirstService"] })
+    const second = makeLayerNode({ id: "second-invocation", location, provides: ["SecondService"] })
+    const parent = makeLayerNode({
+      id: "parent",
+      isMerged: true,
+      provides: ["SecondService"],
+      operations: [{ ...second, id: "second-invocation-use" }]
+    })
+
+    const result = renderLayersMermaid(makeIR([first, second, parent]))
+
+    expect(result).toContain("parent -->|merge| second_invocation")
+  })
+
+  it("keeps merge edges for each invocation of a piped merge factory", () => {
+    const location = { filePath: "layers.ts", line: 1, column: 0, offset: 10 }
+    const dependency = (id: string, offset: number) =>
+      makeLayerNode({ id, location: { ...location, offset }, provides: [`Service${offset}`] })
+    const first = dependency("first-member", 20)
+    const second = dependency("second-member", 30)
+    const invocation = (id: string, member: typeof first) =>
+      makeLayerNode({
+        id,
+        location,
+        provides: member.provides,
+        operations: [makeLayerNode({
+          id: `${id}-merge`,
+          location,
+          isMerged: true,
+          provides: member.provides,
+          operations: [{ ...member, id: `${id}-member` }]
+        })]
+      })
+
+    const result = renderLayersMermaid(makeIR([
+      first,
+      second,
+      invocation("first-invocation", first),
+      invocation("second-invocation", second)
+    ]))
+
+    expect(result).toContain("first_invocation -->|merge| first_member")
+    expect(result).toContain("second_invocation -->|merge| second_member")
+  })
+
+  it("does not link independent invocations of a piped layer factory", () => {
+    const location = { filePath: "layers.ts", line: 1, column: 0, offset: 10 }
+    const invocation = (id: string, service: string) =>
+      makeLayerNode({
+        id,
+        location,
+        provides: [service],
+        operations: [makeLayerNode({
+          id: `${id}-succeed`,
+          operation: "succeed",
+          location,
+          provides: [service]
+        })]
+      })
+
+    const result = renderLayersMermaid(makeIR([
+      invocation("first-invocation", "FirstService"),
+      invocation("second-invocation", "SecondService")
+    ]))
+
+    expect(result).not.toContain("-->|uses|")
   })
 
   it("renders graceful empty output when no layers", () => {

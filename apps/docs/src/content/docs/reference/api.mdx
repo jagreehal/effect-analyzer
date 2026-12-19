@@ -396,6 +396,10 @@ Human-readable error summary.
 
 Build a dependency graph of all layers in a set of IRs. Each layer records `provides`, `requires`, `makes` (built by a constructor such as `Layer.effect`), `enclosedBy` (the layer it is built into) and `source` (where you wrote the call). Edges have a `kind`: `provides`, `requires`, `merge` for the members of `Layer.merge` and `Layer.mergeAll`, and `uses` for other composition.
 
+### `standaloneLayers(graph)`
+
+Fold the graph down to the layers you define. Each `Layer.*` call inside a layer joins it, and a layer built from another gets a `uses` or `merge` edge. `--format mermaid-layers` draws this view.
+
 ### `renderLayerGraphMermaid(graph)`
 
 Render the layer graph as Mermaid.
