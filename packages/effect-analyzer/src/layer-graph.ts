@@ -132,6 +132,69 @@ const enclosingLayers = (graph: LayerDependencyGraph): (id: string) => Array<Lay
 }
 
 /**
+ * The layers that stand on their own, with the calls inside each folded into it. One of them
+ * uses another when a call written directly inside it is that other layer.
+ */
+export const standaloneLayers = (graph: LayerDependencyGraph): Pick<LayerDependencyGraph, "layers" | "edges"> => {
+  const enclosing = enclosingLayers(graph)
+  const encloses = new Set(graph.layers.flatMap((layer) => layer.enclosedBy ?? []))
+  // `Layer.build(layer)` and the like say nothing themselves: the layer inside stands in their place
+  const passesThrough = (layer: LayerNodeInfo) =>
+    layer.provides.length === 0 && layer.requires.length === 0 && encloses.has(layer.id)
+  const candidates = graph.layers.filter((layer) => !passesThrough(layer) && enclosing(layer.id).every(passesThrough))
+  // A place alone does not name a layer: a factory called twice makes two there. What it provides
+  // and requires tells them apart.
+  const identity = (layer: LayerNodeInfo) => JSON.stringify([layer.source, layer.provides, layer.requires])
+  // Every layer that is nobody's inner call gets its box. One that stands in for the call around
+  // it is drawn only where no box is that layer yet.
+  const boxOf = new Map<string, string>()
+  const layers: Array<LayerNodeInfo> = []
+  const outerFirst = [
+    ...candidates.filter((layer) => layer.enclosedBy === undefined),
+    ...candidates.filter((layer) => layer.enclosedBy !== undefined)
+  ]
+  for (const layer of outerFirst) {
+    if (layer.enclosedBy !== undefined && boxOf.has(identity(layer))) continue
+    layers.push(layer)
+    if (!boxOf.has(identity(layer))) boxOf.set(identity(layer), layer.id)
+  }
+  const shown = new Set(layers.map((layer) => layer.id))
+
+  const uses = new Map<string, LayerGraphEdge>()
+  for (const inner of graph.layers) {
+    const to = boxOf.get(identity(inner))
+    const ancestors = enclosing(inner.id)
+    const depth = ancestors.findIndex((layer) => shown.has(layer.id))
+    const outer = ancestors[depth]
+    // a call written where the layer around it is written is that layer seen again
+    if (shown.has(inner.id) || to === undefined || outer === undefined || inner.source === outer.source) continue
+    const between = ancestors.slice(0, depth).filter((layer) => layer.source !== outer.source)
+    // reached through another layer that has its own box: that layer draws the edge
+    if (between.some((layer) => boxOf.has(identity(layer)))) continue
+    // `Layer.merge(a, b).pipe(...)` is still the merge: the pipe is written at the same place
+    const merged = ancestors[0]?.isMerged === true && between.length === 0
+    const key = `${outer.id}>${to}`
+    // a layer merged directly stays a merge, however many calls further in also reach it
+    if (merged || !uses.has(key)) uses.set(key, { from: outer.id, to, kind: merged ? "merge" : "uses" })
+  }
+  const services = graph.edges.filter((edge) =>
+    shown.has(edge.from) && (edge.kind === "provides" || edge.kind === "requires")
+  )
+  // a merge with a pipe after it is drawn as the merge it holds
+  const merges = new Set(
+    graph.layers.filter((layer) => layer.isMerged).flatMap((layer) =>
+      enclosing(layer.id).filter((outer) => shown.has(outer.id) && outer.source === layer.source).map((outer) =>
+        outer.id
+      )
+    )
+  )
+  return {
+    layers: layers.map((layer) => merges.has(layer.id) ? { ...layer, isMerged: true } : layer),
+    edges: [...uses.values(), ...services]
+  }
+}
+
+/**
  * Which layer a node is. A layer variable used twice is built once, so both uses are one layer,
  * unless `Layer.fresh` asks for another.
  */

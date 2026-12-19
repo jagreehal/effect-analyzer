@@ -123,6 +123,9 @@ npx effect-analyze diagnostics --project tsconfig.json --format json  # Effect l
 `--service-health`, `--format explain` and `--format mermaid-layers` read services
 from resolved types. Install the project's dependencies first so `effect` resolves.
 
+`--format mermaid-layers` draws the layers the project defines. Add `--detail verbose`
+to see each `Layer.*` call inside them.
+
 Read the coverage before the findings: `summary.tsgo.unchecked`,
 `typeAwareSkipped`, and the unknown-node rate say how much the run saw.
 `--explain-rule <code>` gives any rule's rationale and a bad/good example.
