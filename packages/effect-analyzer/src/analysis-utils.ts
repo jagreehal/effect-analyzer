@@ -180,12 +180,18 @@ export function collectDependencies(nodes: ReadonlyArray<StaticFlowNode>): Array
           // Heuristic: service tags typically start with uppercase or are dotted identifiers like FileSystem.FileSystem
           // Skip known Effect/JS namespaces and built-in types
           const firstSegment = callee.split(".")[0] ?? callee
+          // A tag is yielded as `Tag` or `Ns.Tag`; `Repo.find` is a call on a namespace or a value.
+          const lastSegment = callee.split(".").at(-1) ?? callee
+          // An Effect module is never yielded bare, so a bare `Config` is the user's own tag; only
+          // `Config.string(...)` is the module.
           const looksLikeService = /^[A-Z]/.test(callee)
-            && !KNOWN_EFFECT_NAMESPACES.has(firstSegment)
+            && /^[A-Z]/.test(lastSegment)
+            && !(callee.includes(".") && KNOWN_EFFECT_NAMESPACES.has(firstSegment))
             && !BUILT_IN_TYPE_NAMES.has(firstSegment)
           if (isRuntimePrimitiveDependency(callee)) continue
           const displayName = canonicalizeServiceDisplayName(callee)
-          if (looksLikeService && !byName.has(displayName)) {
+          // the type says whether a yielded identifier is a tag; its name is the guess without one
+          if ((node.isServiceTag ?? looksLikeService) && !byName.has(displayName)) {
             byName.set(displayName, {
               name: displayName,
               typeSignature: node.typeSignature?.requirementsType,

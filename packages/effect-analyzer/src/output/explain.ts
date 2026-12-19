@@ -12,6 +12,7 @@ import {
   plainYieldLabel,
   truncateDisplayText
 } from "../analysis-utils"
+import { programRequirements, serviceKey } from "../service-requirements"
 import { formatTypeSignature, splitTopLevelUnion } from "../type-extractor"
 import type { StaticEffectIR, StaticEffectProgram, StaticFlowNode } from "../types"
 
@@ -725,21 +726,18 @@ function renderProgram(program: StaticEffectProgram, _ir: StaticEffectIR): strin
   }
 
   // Services required: direct ones first, then the rest of R (sub-programs' needs).
-  const services = new Set<string>()
-  for (const dep of program.dependencies) {
-    if (dep.name !== "Effect") {
-      services.add(canonicalizeServiceDisplayName(dep.name))
-    }
-  }
-  Array.from(state.serviceCallsSeen).forEach((svc) => {
-    if (svc !== "Effect") {
-      services.add(canonicalizeServiceDisplayName(svc))
-    }
-  })
-  const requirements = program.typeSignature?.requirementsType
-  for (const name of requirements ? splitTopLevelUnion(requirements) : []) {
-    if (name !== "never" && name !== "unknown") services.add(canonicalizeServiceDisplayName(name))
-  }
+  // A resolved type lists exactly what is required; the body's receivers are only a guess at it.
+  const requirements = programRequirements(program)
+  // read from the body, `Effect` is the module; in a type it can only be a service of that name
+  const direct = [...program.dependencies.map((dep) => dep.name), ...state.serviceCallsSeen]
+    .filter((name) => name !== "Effect")
+  const printedR = program.typeSignature?.requirementsType
+  const candidates = requirements.resolved
+    ? [...direct.map(serviceKey).filter((id) => requirements.ids.includes(id)), ...requirements.ids]
+    : [...direct, ...(printedR ? splitTopLevelUnion(printedR) : [])]
+  const services = new Set(
+    candidates.filter((name) => name !== "never" && name !== "unknown").map(canonicalizeServiceDisplayName)
+  )
   if (services.size > 0) {
     footer.push(`  Services required: ${Array.from(services).join(", ")}`)
   }

@@ -64,7 +64,7 @@ import { extractServiceDefinitionsFromFile, getWorkflowBodyNodeForRunCall, isRun
 import { resolveRetryPolicy } from "./retry-timeout-analyzers"
 import { getRunEffectType } from "./run-entrypoint"
 import { loadTsMorph } from "./ts-morph-loader"
-import { extractEffectTypeSignature, extractServiceRequirements } from "./type-extractor"
+import { extractEffectTypeSignature, extractServiceRequirements, requirementsKnown } from "./type-extractor"
 import type {
   AnalysisError,
   AnalysisStats,
@@ -123,7 +123,11 @@ export const analyzeProgram = (
       program.node
     const runEffectType = getRunEffectType(typedNode)
     const typeSignature = extractEffectTypeSignature(typedNode, typeChecker, runEffectType)
-    const requiredServices = extractServiceRequirements(typedNode, typeChecker, runEffectType)
+    // A function-shaped program (`(id) => read(id).pipe(...)`) requires what its result does.
+    const resultType = runEffectType ?? typedNode.getType().getCallSignatures()[0]?.getReturnType()
+    const requiredServices = extractServiceRequirements(typedNode, typeChecker, resultType)
+    // Without a type that says, only the body can hint at what is required.
+    const requirementsFromType = requirementsKnown(resultType ?? typedNode.getType())
 
     const root: StaticEffectProgram = {
       id: generateId(),
@@ -139,6 +143,7 @@ export const analyzeProgram = (
       errorTypes: programErrorTypes(typeSignature?.errorType, children),
       typeSignature,
       requiredServices,
+      ...(requirementsFromType ? { requirementsFromType } : {}),
       location: extractLocation(
         program.node,
         filePath,

@@ -1131,16 +1131,8 @@ export const KNOWN_INTERNAL_MODULES = new Set([
 ])
 
 // =============================================================================
-// Numeric literal and Context type parsing
+// Numeric literal parsing
 // =============================================================================
-
-export function parseServiceIdsFromContextType(requiredType: string): Array<string> {
-  const skip = new Set(["never", "unknown", "any", "{}", "object"])
-  const normalized = requiredType.trim()
-  if (!normalized || skip.has(normalized)) return []
-  const parts = normalized.split(/[\s|&]+/).map((s) => s.trim().split("<")[0]?.trim() ?? "")
-  return parts.filter((s) => s.length > 0 && !skip.has(s))
-}
 
 export function getNumericLiteralFromNode(node: Node): number | undefined {
   const { SyntaxKind } = loadTsMorph()

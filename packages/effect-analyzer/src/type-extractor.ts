@@ -485,12 +485,16 @@ export const extractServiceRequirements = (
     }
   }
 
-  // Check if type contains Context requirements
-  const rType = extractRequirementsType(nodeType)
-  if (!rType) return requirements
+  // A factory that returns one of several effects requires what any of them does.
+  const rTypes = (nodeType.isUnion() ? nodeType.getUnionTypes() : [nodeType]).flatMap((member) => {
+    const rType = extractRequirementsType(member)
+    return rType ? [rType] : []
+  })
 
-  // Extract individual services from the Context type
-  const services = extractServicesFromRequirements(rType)
+  // Extract individual services from the Context types, each once
+  const services = [
+    ...new Map(rTypes.flatMap(extractServicesFromRequirements).map((service) => [service.id, service])).values()
+  ]
 
   for (const service of services) {
     const sourceFile = locationNode.getSourceFile()
@@ -518,31 +522,78 @@ export const extractServiceRequirements = (
  */
 const extractRequirementsType = (type: Type): Type | undefined => {
   const typeArgs = extractTypeArguments(type)
-  if (!typeArgs) return undefined
-
-  return typeArgs[2] // R is the third type parameter
+  if (typeArgs) return typeArgs[2] // R is the third type parameter
+  // `interface Report extends Effect.Effect<number, never, Db>` inherits its R
+  try {
+    return type.getBaseTypes().map(extractRequirementsType).find((inherited) => inherited !== undefined)
+  } catch {
+    return undefined
+  }
 }
+
+/**
+ * Whether a program's type says what it requires. An unresolved import leaves `any`, and so does
+ * an effect whose R a legacy dependency widened to `any`: neither lists anything. An R of
+ * `unknown` is a type that resolved, to one that names no service.
+ */
+export const requirementsKnown = (type: Type): boolean =>
+  (type.isUnion() ? type.getUnionTypes() : [type]).every((member) =>
+    !member.isAny() && !member.isUnknown() && !extractRequirementsType(member)?.isAny()
+  )
+
+/** What an R type can hold that is no service: nothing a layer could provide. */
+const NOT_A_SERVICE = new Set(["never", "unknown", "any", "void", "undefined", "null", "object", "{}"])
+
+/** `Db` or `Sql.SqlClient`. */
+const TYPE_NAME = /^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/
 
 /**
  * Extract individual service types from a Context type
  */
 // R is Context<Svc> in an annotation, or lists the service types directly: Db | Mailer
 const extractServicesFromRequirements = (requirementsType: Type): Array<{ id: string; typeName: string }> => {
+  // Read from the type's text, where `Route.Context<Routes[number]>` matches too: keep only names.
   const contextTags = splitTopLevelUnion(requirementsType.getText())
     .map((part) => /Context<([^>]+)>/.exec(part)?.[1])
     .filter((tag): tag is string => tag !== undefined)
   if (contextTags.length > 0) {
     return contextTags.map((typeName) => ({ id: extractTagIdentifier(typeName), typeName }))
+      .filter((service) => TYPE_NAME.test(service.id) && !NOT_A_SERVICE.has(service.id))
   }
 
   const members = requirementsType.isUnion() ? requirementsType.getUnionTypes() : [requirementsType]
   const services: Array<{ id: string; typeName: string }> = []
   for (const member of members) {
+    // Still generic: a type parameter, or `Exclude<R, X>` and `Routes[number]` over one. Not yet a service.
+    if ((member.compilerType.flags & loadTsMorph().ts.TypeFlags.Instantiable) !== 0) continue
     if (member.isTypeParameter() || member.isAny() || member.isUnknown()) continue
+    // Any other type identifies a service: a class, a string key, an inline shape, a tuple.
     const typeName = typeToString(member)
-    if (typeName !== "never" && typeName !== "{}") services.push({ id: extractTagIdentifier(typeName), typeName })
+    if (!NOT_A_SERVICE.has(typeName)) services.push({ id: extractTagIdentifier(typeName), typeName })
   }
   return services
+}
+
+/**
+ * What a layer provides and requires, read from its `Layer<ROut, E, RIn>` type. Each side is
+ * undefined when that type argument did not resolve, so the caller falls back to reading the
+ * call for it; the other side, and an `unknown` error type, do not come into it.
+ */
+export const extractLayerServices = (
+  node: Node
+): { readonly provides: Array<string> | undefined; readonly requires: Array<string> | undefined } | undefined => {
+  try {
+    const type = node.getType()
+    if ((type.getSymbol() ?? type.getAliasSymbol())?.getName() !== "Layer") return undefined
+    const [rOut, , rIn] = extractTypeArguments(type) ?? []
+    const services = (arg: Type | undefined) =>
+      !arg || arg.isAny() || arg.isUnknown()
+        ? undefined
+        : extractServicesFromRequirements(arg).map((service) => service.id)
+    return { provides: services(rOut), requires: services(rIn) }
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -555,8 +606,10 @@ const extractTagIdentifier = (tagType: string): string => {
     return match[1]!
   }
 
-  // Fallback: use the type name
-  return tagType.split("<")[0]!.trim()
+  // Fallback: the type's name without its type arguments. A string key or an inline shape
+  // (`Context.Service<{ query: () => string }>("Db")`) has no name, and is its own identifier.
+  const name = tagType.split("<")[0]!.trim()
+  return /^[\w$.]+$/.test(name) ? name : tagType
 }
 
 // =============================================================================

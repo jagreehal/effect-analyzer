@@ -62,6 +62,8 @@ Project-wide audit of `Context.Service` services and their `Layer` providers. De
 
 Useful for finding "this service is defined but nothing uses it anymore" rot, and for catching missing wiring before the runtime tells you.
 
+The audit reads each program's requirements and each layer's `Layer<ROut, E, RIn>` from their resolved types. A service class can share a name with an Effect module (`Config`, `Schedule`), a string key such as `"app/database"` identifies its own service, and `HttpClient.HttpClient` counts once. When a type does not resolve, the analyzer reads the program body.
+
 ## Performance
 
 ```bash
