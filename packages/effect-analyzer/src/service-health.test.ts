@@ -9,7 +9,7 @@ import {
   renderLayerGraphMermaid
 } from "./layer-graph"
 import { renderExplanation } from "./output/explain"
-import { renderLayersMermaid } from "./output/mermaid-layers"
+import { renderLayersMermaid, renderProgramsLayersMermaid } from "./output/mermaid-layers"
 import { analyzeServiceHealth, buildServiceRegistry } from "./service-health"
 import { analyzeEffectSource } from "./static-analyzer"
 import type { StaticEffectIR } from "./types"
@@ -161,6 +161,22 @@ export const configDecoratedInEffect = Layer.effect(
 )
 class Reports extends Context.Service<Reports, string>()("Reports") {}
 class Billing extends Context.Service<Billing, string>()("Billing") {}
+// a layer merged with one that is built on it, either way round
+export const baseLive = Layer.succeed(Config, { url: "/" })
+export const wrappedLive = Layer.succeed(Reports, "weekly").pipe(Layer.provide(baseLive))
+// oxlint-disable-next-line effecttsgo/layer-merge-all-with-dependencies -- merging a layer with its dependency is the case under test
+export const mergedBaseFirst = Layer.merge(baseLive, wrappedLive)
+// oxlint-disable-next-line effecttsgo/layer-merge-all-with-dependencies -- as above
+export const mergedBaseLast = Layer.merge(wrappedLive, baseLive)
+// oxlint-disable-next-line effecttsgo/layer-merge-all-with-dependencies -- the merge edge is the case under test
+export const pipedMerge = Layer.merge(baseLive, wrappedLive).pipe(Layer.orDie)
+export const pipedInlineMerge = Layer.merge(Layer.succeed(Reports, "daily"), Layer.succeed(Billing, "yearly")).pipe(
+  Layer.orDie
+)
+export const appOverWrapped = Layer.merge(wrappedLive, Layer.succeed(Billing, "monthly"))
+// Layer.build gives an Effect; the layer inside it is the one that provides
+export const builtBase = Layer.build(baseLive)
+export const builtReports = Layer.build(Layer.succeed(Reports, "built"))
 const sharedConfig = Layer.effect(Config, Effect.succeed({ url: "postgres://localhost" })).pipe(Layer.orDie)
 export const sharedConfigApp = Layer.mergeAll(
   Layer.provide(Layer.effect(Reports, Effect.map(Config, (config) => config.url)), sharedConfig),
@@ -373,8 +389,15 @@ describe("service health", () => {
       )
     })
 
+    it("draws the layers that stand on their own, one using the other", async () => {
+      const diagram = renderProgramsLayersMermaid([await named("layerDashboard"), await named("layerRender")])
+      const idOf = (name: string) => new RegExp(`(\\w+)\\["${name}"\\]`).exec(diagram)?.[1]
+      expect(diagram.match(/^ {2}\w+\["/gm)).toHaveLength(2)
+      expect(diagram).toContain(`${idOf("layerRender")} -->|uses| ${idOf("layerDashboard")}`)
+    })
+
     it("labels unnamed layers by their call and non-merge edges as uses", async () => {
-      const diagram = renderLayersMermaid(await named("layerRender"))
+      const diagram = renderLayersMermaid(await named("layerRender"), { detail: "verbose" })
       expect(diagram).toContain("[\"Layer.effect\"]")
       expect(diagram).toContain("-->|uses|")
       expect(diagram).not.toMatch(/\["effect-\d+"\]|\|merge\||layerDashboard|FetchHttpClient/)
@@ -494,6 +517,50 @@ describe("layer graph", () => {
     const keyedLive = await own.named("keyedLive")
     expect(renderLayersMermaid(keyedLive)).toContain("{{\"#quot;app/database#quot;\"}}")
     expect(renderLayerGraphMermaid(await graphOf("keyedLive"))).toContain("[\"#quot;app/database#quot;\"]")
+  })
+
+  /** The diagram of these programs, and how it would write an edge between two of their layers. */
+  const drawn = async (...names: Array<string>) => {
+    const diagram = renderProgramsLayersMermaid(await Promise.all(names.map((name) => own.named(name))))
+    const idOf = (layer: string) => new RegExp(`(\\w+)\\["${layer}"\\]`).exec(diagram)?.[1]
+    const edge = (from: string, kind: string, to: string) => `${idOf(from)} -->|${kind}| ${idOf(to)}`
+    return { diagram, edge, idOf }
+  }
+
+  it.each(["mergedBaseFirst", "mergedBaseLast", "pipedMerge"])(
+    "%s is drawn as a merge of both its layers",
+    async (name) => {
+      const { diagram, edge, idOf } = await drawn("baseLive", "wrappedLive", name)
+      expect(diagram).toContain(`class ${idOf(name)} mergedStyle`)
+      expect(diagram).toContain(edge(name, "merge", "baseLive"))
+      expect(diagram).toContain(edge(name, "merge", "wrappedLive"))
+      expect(diagram).toContain(edge("wrappedLive", "uses", "baseLive"))
+    }
+  )
+
+  it("draws a merge with a pipe after it as a merge, whatever it merges", async () => {
+    const { diagram, idOf } = await drawn("pipedInlineMerge")
+    expect(diagram).toContain(`class ${idOf("pipedInlineMerge")} mergedStyle`)
+  })
+
+  it("draws an edge to a layer only from the layer that names it", async () => {
+    const { diagram, edge } = await drawn("baseLive", "wrappedLive", "appOverWrapped")
+    expect(diagram).toContain(edge("appOverWrapped", "merge", "wrappedLive"))
+    expect(diagram).toContain(edge("wrappedLive", "uses", "baseLive"))
+    expect(diagram).not.toContain(edge("appOverWrapped", "uses", "baseLive"))
+  })
+
+  it("draws the layer inside a call that provides nothing itself", async () => {
+    const diagram = renderLayersMermaid(await own.named("builtReports"))
+    expect(diagram).toMatch(/\["Layer\.succeed"\]/)
+    expect(diagram).toMatch(/-->\|provides\| Reports/)
+    expect(diagram).not.toContain("Layer.build")
+  })
+
+  it("draws a layer once, however many programs hold it", async () => {
+    const { diagram, edge } = await drawn("builtBase", "baseLive", "mergedBaseFirst")
+    expect(diagram.match(/^ {2}\w+\["/gm)).toHaveLength(2)
+    expect(diagram).toContain(edge("mergedBaseFirst", "merge", "baseLive"))
   })
 
   it("gives each service its own diagram node when keys differ only in punctuation", async () => {

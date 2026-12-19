@@ -67,7 +67,8 @@ Options:
   -o, --output <file>      Output file (default: stdout)
   -d, --direction <dir>    Mermaid diagram direction: TB | LR | BT | RL (default: LR for railway, services,
                            errors, retry, testability and dataflow; TB otherwise)
-  --detail <level>         Mermaid detail level: compact | standard | verbose (default: auto based on size)
+  --detail <level>         Mermaid detail level: compact | standard | verbose (default: auto based on size).
+                           With mermaid-layers, verbose adds each Layer.* call inside a layer
   --runtime-trace <file>   Overlay a runtime trace on --format mermaid (nested span-tree JSON)
   -c, --compact            Compact output (no formatting)
   --pretty                 Pretty-print output (default; overrides --compact)

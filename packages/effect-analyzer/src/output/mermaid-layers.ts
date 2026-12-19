@@ -1,9 +1,11 @@
 import { escapeMermaidLabel } from "../analysis-utils"
-import { buildLayerDependencyGraph, mermaidIds } from "../layer-graph"
+import { buildLayerDependencyGraph, mermaidIds, standaloneLayers } from "../layer-graph"
 import type { StaticEffectIR } from "../types"
 
 interface LayersOptions {
   readonly direction?: "TB" | "LR" | "BT" | "RL"
+  /** `verbose` draws every `Layer.*` call. Otherwise only the layers that stand on their own. */
+  readonly detail?: "compact" | "standard" | "verbose"
 }
 
 /**
@@ -15,13 +17,16 @@ interface LayersOptions {
  * - Provides edges are solid green arrows.
  * - Requires edges are dashed blue arrows.
  * - Merge edges are gray arrows.
+ *
+ * Draws the layers that stand on their own; `detail: "verbose"` adds every call inside them.
  */
 export function renderLayersMermaid(
   ir: StaticEffectIR,
   options: LayersOptions = {}
 ): string {
   const direction = options.direction ?? "TB"
-  const graph = buildLayerDependencyGraph(ir)
+  const whole = buildLayerDependencyGraph(ir)
+  const graph = options.detail === "verbose" ? whole : standaloneLayers(whole)
   const sanitizeId = mermaidIds()
 
   if (graph.layers.length === 0) {

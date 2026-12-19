@@ -248,7 +248,7 @@ Auto-mode picks the most relevant views for your program, or choose explicitly:
 | `mermaid-services`    | Service dependency map                                                        |
 | `mermaid-errors`      | What each handler does to each error; what reaches the caller in `E`          |
 | `mermaid-concurrency` | Parallel and race patterns                                                    |
-| `mermaid-layers`      | Layer composition graph                                                       |
+| `mermaid-layers`      | Layer composition graph; `--detail verbose` adds each `Layer.*` call          |
 | `mermaid-retry`       | Retry and timeout strategies                                                  |
 | `mermaid-timeline`    | Step sequence over time                                                       |
 | `mermaid-statechart`  | State machine as a `stateDiagram-v2`                                          |
