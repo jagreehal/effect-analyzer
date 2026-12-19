@@ -1,5 +1,11 @@
 # effect-analyzer
 
+## 4.4.7
+
+### Patch Changes
+
+- dc01e39: Shorten the GitHub Action description for the Marketplace listing.
+
 ## 4.4.6
 
 ### Patch Changes
