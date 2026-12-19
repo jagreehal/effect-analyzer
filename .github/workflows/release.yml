@@ -69,7 +69,12 @@ jobs:
           version=$(jq -r .version packages/effect-analyzer/package.json)
           tag="effect-analyzer@$version"
           ! git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null || exit 0
-          npm view "effect-analyzer@$version" version > /dev/null 2>&1 || exit 0
+          # the registry takes a moment to show a version it has just accepted
+          for attempt in 1 2 3 4 5 6; do
+            npm view "effect-analyzer@$version" version > /dev/null 2>&1 && break
+            [ "$attempt" -lt 6 ] || exit 0
+            sleep 10
+          done
           git tag -f "$tag"
           git push origin "$tag"
           awk -v heading="## $version" '$0 == heading { on = 1; next } /^## / { on = 0 } on' \
