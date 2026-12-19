@@ -1,8 +1,5 @@
 name: 'Effect Analyzer review'
-description: >-
-  Reviews the Effect programs a pull request touched: structural diff per program,
-  regressions, new lint findings, railway diagrams and a merge-risk verdict, posted
-  as one sticky PR comment and the job summary.
+description: 'Review the Effect programs a pull request changed: structural diff, regressions, lint findings and merge risk.'
 author: 'Jag Reehal'
 branding:
   icon: 'git-pull-request'
