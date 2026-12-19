@@ -59,14 +59,21 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NPM_CONFIG_PROVENANCE: true
 
-      # `uses: jagreehal/effect-analyzer@v4` follows the latest 4.x release of the
-      # action, the way actions/checkout@v7 does.
-      - name: Move the major version tag for the GitHub Action
-        if: steps.changesets.outputs.published == 'true'
+      # Runs on every push and does nothing once the tag exists, so it does not depend on the
+      # step above reporting a publish. `uses: jagreehal/effect-analyzer@v4` follows the latest
+      # 4.x release of the action, the way actions/checkout@v7 does.
+      - name: Tag the published version and move the major version tag
         env:
-          PUBLISHED: ${{ steps.changesets.outputs.publishedPackages }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          version=$(jq -r '.[] | select(.name == "effect-analyzer") | .version' <<< "$PUBLISHED")
-          [ -n "$version" ] || exit 0
+          version=$(jq -r .version packages/effect-analyzer/package.json)
+          tag="effect-analyzer@$version"
+          ! git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null || exit 0
+          npm view "effect-analyzer@$version" version > /dev/null 2>&1 || exit 0
+          git tag -f "$tag"
+          git push origin "$tag"
+          awk -v heading="## $version" '$0 == heading { on = 1; next } /^## / { on = 0 } on' \
+            packages/effect-analyzer/CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          gh release create "$tag" --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
           git tag -f "v${version%%.*}"
           git push -f origin "v${version%%.*}"
