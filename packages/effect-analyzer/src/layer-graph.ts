@@ -8,6 +8,8 @@
 import { createGraph, genCycles, getPathNodes, getStronglyConnectedComponents } from "@statelyai/graph"
 import type { Graph } from "@statelyai/graph"
 import { Option } from "effect"
+import { escapeMermaidLabel } from "./analysis-utils"
+import { makesService } from "./service-requirements"
 import type { StaticEffectIR, StaticFlowNode } from "./types"
 import { getStaticChildren } from "./types"
 
@@ -20,15 +22,22 @@ export interface LayerNodeInfo {
   name?: string
   provides: Array<string>
   requires: Array<string>
+  /** The nearest layer this one is built into, as `base.pipe(...)` holds its base and a merge its members. */
+  enclosedBy: string | undefined
   lifecycle: string
   isMerged: boolean
+  /** Built by a constructor (`Layer.effect`, `Layer.succeed`): it makes what it provides, where a combinator passes it on. */
+  makes: boolean
+  /** Where the call is written. Two nodes from one place are the same layer, reached twice. */
+  source: string
   operationLayerIds: Array<string>
 }
 
 export interface LayerGraphEdge {
   from: string
   to: string
-  kind: "provides" | "requires" | "merge"
+  /** `merge` joins the layers of a `Layer.merge`/`mergeAll`; `uses` is any other layer built from this one's operations. */
+  kind: "provides" | "requires" | "merge" | "uses"
 }
 
 export interface LayerDependencyGraph {
@@ -43,7 +52,8 @@ export interface LayerDependencyGraph {
 
 function collectLayerNodes(
   nodes: ReadonlyArray<StaticFlowNode>,
-  result: Array<LayerNodeInfo>
+  result: Array<LayerNodeInfo>,
+  enclosedBy?: string
 ): void {
   for (const node of nodes) {
     if (node.type === "layer") {
@@ -52,17 +62,24 @@ function collectLayerNodes(
         id: layer.id,
         provides: [...(layer.provides ?? [])],
         requires: [...(layer.requires ?? [])],
+        enclosedBy,
         lifecycle: layer.lifecycle ?? "default",
         isMerged: layer.isMerged,
+        makes: makesService(layer.operation ?? ""),
+        source: layer.location ? `${layer.location.filePath}:${layer.location.offset}` : layer.id,
         operationLayerIds: layer.operations
           .filter((op) => op.type === "layer")
           .map((op) => op.id)
       }
-      if (layer.name !== undefined) info.name = layer.name
+      // Unnamed layers are labelled by the call that made them, not by an internal id.
+      const label = layer.name ?? (layer.operation ? `Layer.${layer.operation}` : undefined)
+      if (label !== undefined) info.name = label
       result.push(info)
     }
     const children = Option.getOrElse(getStaticChildren(node), () => [])
-    if (children.length > 0) collectLayerNodes(children, result)
+    if (children.length > 0) {
+      collectLayerNodes(children, result, node.type === "layer" ? node.id : enclosedBy)
+    }
   }
 }
 
@@ -79,7 +96,7 @@ export function buildLayerDependencyGraph(ir: StaticEffectIR): LayerDependencyGr
 
   for (const layer of layers) {
     for (const depLayerId of layer.operationLayerIds) {
-      edges.push({ from: layer.id, to: depLayerId, kind: "merge" })
+      edges.push({ from: layer.id, to: depLayerId, kind: layer.isMerged ? "merge" : "uses" })
     }
     for (const svc of layer.provides) {
       const list = serviceToLayers.get(svc) ?? []
@@ -104,9 +121,32 @@ export interface LayerCycle {
   path: Array<string>
 }
 
+/** For a layer id, the layers it is built into, nearest first. */
+const enclosingLayers = (graph: LayerDependencyGraph): (id: string) => Array<LayerNodeInfo> => {
+  const byId = new Map(graph.layers.map((layer) => [layer.id, layer]))
+  const enclosing = (id: string): Array<LayerNodeInfo> => {
+    const parent = byId.get(byId.get(id)?.enclosedBy ?? "")
+    return parent ? [parent, ...enclosing(parent.id)] : []
+  }
+  return enclosing
+}
+
+/**
+ * Which layer a node is. A layer variable used twice is built once, so both uses are one layer,
+ * unless `Layer.fresh` asks for another.
+ */
+const layerInstances = (graph: LayerDependencyGraph): (id: string) => string => {
+  const enclosing = enclosingLayers(graph)
+  const instances = new Map(graph.layers.map((layer) => {
+    const fresh = [layer, ...enclosing(layer.id)].find((candidate) => candidate.lifecycle === "fresh")
+    return [layer.id, fresh ? `${layer.source}@${fresh.id}` : layer.source]
+  }))
+  return (id) => instances.get(id) ?? id
+}
+
 /**
  * The layer graph as layer → provider-layer edges, one per pair (a layer
- * depends on every layer that provides a service it requires).
+ * depends on every layer that provides a service it requires and was not fed).
  */
 export function toLayerDependencyEdges(graph: LayerDependencyGraph): Graph {
   const providerByService = new Map<string, Array<string>>()
@@ -118,13 +158,22 @@ export function toLayerDependencyEdges(graph: LayerDependencyGraph): Graph {
     }
   }
 
+  // `base.pipe(...)` and its base are one layer seen twice: neither depends on the other.
+  const enclosing = enclosingLayers(graph)
+  const within = (a: string, b: string) => enclosing(a).some((layer) => layer.id === b)
+  const instanceOf = layerInstances(graph)
+  const separate = (a: string, b: string) => instanceOf(a) !== instanceOf(b) && !within(a, b) && !within(b, a)
+
   const pairs = new Set<string>()
   const edges: Array<{ id: string; sourceId: string; targetId: string }> = []
   for (const layer of graph.layers) {
+    const [parent] = enclosing(layer.id)
     for (const req of layer.requires) {
+      // A requirement the enclosing layer does not share was fed in there, by a layer inside it.
+      const fedWithin = parent !== undefined && !parent.requires.includes(req)
       for (const provider of providerByService.get(req) ?? []) {
         const pair = JSON.stringify([layer.id, provider])
-        if (provider !== layer.id && !pairs.has(pair)) {
+        if (separate(layer.id, provider) && (!fedWithin || within(provider, parent.id)) && !pairs.has(pair)) {
           pairs.add(pair)
           edges.push({ id: `${edges.length}`, sourceId: layer.id, targetId: provider })
         }
@@ -177,9 +226,20 @@ export interface DiamondDependency {
  */
 export function detectDiamondDependencies(graph: LayerDependencyGraph): Array<DiamondDependency> {
   const diamonds: Array<DiamondDependency> = []
-  for (const [serviceId, providers] of graph.serviceToLayers) {
+  // Only the layers that make the service count. `base.pipe(...)`, a merge and a provide step
+  // pass on what a layer inside them made.
+  const instanceOf = layerInstances(graph)
+  const makers = new Set(graph.layers.filter((layer) => layer.makes).map((layer) => layer.id))
+  for (const [serviceId, all] of graph.serviceToLayers) {
+    const instances = new Set<string>()
+    const providers = all.filter((id) => {
+      const instance = instanceOf(id)
+      if (!makers.has(id) || instances.has(instance)) return false
+      instances.add(instance)
+      return true
+    })
     if (providers.length > 1) {
-      diamonds.push({ serviceId, providers: [...providers] })
+      diamonds.push({ serviceId, providers })
     }
   }
   return diamonds
@@ -270,8 +330,23 @@ function computeLayerDepths(graph: LayerDependencyGraph): Map<string, number> {
 // Mermaid output (GAP 2)
 // =============================================================================
 
-function sanitizeId(id: string): string {
-  return id.replace(/[^a-zA-Z0-9_]/g, "_")
+/**
+ * Mermaid node ids for layer ids and service names. Two names that differ only in punctuation
+ * (`app/db`, `app-db`) would sanitize alike, so the later one is numbered.
+ */
+export const mermaidIds = (): (name: string) => string => {
+  const idOf = new Map<string, string>()
+  const taken = new Set<string>()
+  return (name) => {
+    const known = idOf.get(name)
+    if (known !== undefined) return known
+    const base = name.replace(/[^a-zA-Z0-9_]/g, "_")
+    let id = base
+    for (let n = 2; taken.has(id); n++) id = `${base}_${n}`
+    taken.add(id)
+    idOf.set(name, id)
+    return id
+  }
 }
 
 const DEPTH_COLORS = [
@@ -287,6 +362,7 @@ const DEPTH_COLORS = [
 ]
 
 export function renderLayerGraphMermaid(graph: LayerDependencyGraph): string {
+  const sanitizeId = mermaidIds()
   const lines: Array<string> = []
   lines.push("graph TD")
   lines.push("")
@@ -313,7 +389,7 @@ export function renderLayerGraphMermaid(graph: LayerDependencyGraph): string {
     if (e.kind === "provides") provided.add(e.to)
   }
   for (const svc of provided) {
-    lines.push(`  ${sanitizeId(svc)}["${svc}"]`)
+    lines.push(`  ${sanitizeId(svc)}["${escapeMermaidLabel(svc)}"]`)
   }
   lines.push("")
 
@@ -327,7 +403,7 @@ export function renderLayerGraphMermaid(graph: LayerDependencyGraph): string {
         lines.push(`  ${sanitizeId(e.from)} --> ${sanitizeId(e.to)}`)
       }
     } else {
-      lines.push(`  ${sanitizeId(e.from)} -->|merge| ${sanitizeId(e.to)}`)
+      lines.push(`  ${sanitizeId(e.from)} -->|${e.kind}| ${sanitizeId(e.to)}`)
     }
   }
 

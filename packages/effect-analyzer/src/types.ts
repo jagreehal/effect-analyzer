@@ -108,6 +108,11 @@ export interface StaticEffectNode extends StaticBaseNode {
   readonly typeSignature?: EffectTypeSignature | undefined
   /** Services required by this specific effect */
   readonly requiredServices?: Array<ServiceRequirement> | undefined
+  /**
+   * For a bare identifier whose type resolved: whether it is a service tag (a tag carries its
+   * `key`) or some other value that happens to be capitalised. Absent when the type does not say.
+   */
+  readonly isServiceTag?: boolean | undefined
   /** If this effect is a method call on a typed service object */
   readonly serviceCall?: {
     /** Resolved type name of the service object (e.g. 'UserRepo') */
@@ -746,6 +751,8 @@ export interface StaticLayerNode extends StaticBaseNode {
   readonly lifecycle?: LayerLifecycle | undefined
   /** True when this layer is or contains Layer.MemoMap (GAP dedicated memo-map analysis). */
   readonly isMemoMap?: boolean | undefined
+  /** The Layer function this node is a call to: "effect", "provide", "mergeAll"; "pipe" for `layer.pipe(...)`. */
+  readonly operation?: string | undefined
 }
 
 /**
@@ -1044,6 +1051,11 @@ export interface StaticEffectProgram extends StaticBaseNode {
   readonly typeSignature?: EffectTypeSignature | undefined
   /** All service requirements across the program */
   readonly requiredServices?: Array<ServiceRequirement> | undefined
+  /**
+   * True when the program's type resolved, so `requiredServices` is what it requires even when
+   * empty: a getter returning a Stream requires what that Stream does, not what its body touches.
+   */
+  readonly requirementsFromType?: boolean | undefined
   /** Description */
   readonly description?: string | undefined
   /** JSDoc description extracted from comments above the program */

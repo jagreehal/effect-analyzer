@@ -9,7 +9,7 @@
  */
 
 import { Option } from "effect"
-import { canonicalizeServiceDisplayName } from "./analysis-utils"
+import { isProvideOperation, programRequirements, serviceKey } from "./service-requirements"
 import type { StaticEffectIR, StaticFlowNode } from "./types"
 import { getStaticChildren, isStaticLayerNode } from "./types"
 
@@ -47,6 +47,8 @@ export interface ServiceRegistry {
   readonly defined: Map<string, ReadonlyArray<string>> // service -> files where defined
   readonly required: Map<string, ReadonlyArray<string>> // service -> files where required
   readonly provided: Map<string, ReadonlyArray<string>> // service -> files where provided
+  /** Services some program requires or yields, including one it then provides to itself. */
+  readonly consumed: ReadonlySet<string>
 }
 
 export const buildServiceRegistry = (
@@ -59,55 +61,39 @@ export const buildServiceRegistry = (
   const defined = new Map<string, Array<string>>()
   const required = new Map<string, Array<string>>()
   const provided = new Map<string, Array<string>>()
+  const consumed = new Set<string>()
+
+  const record = (files: Map<string, Array<string>>, service: string, filePath: string) => {
+    files.set(service, [...(files.get(service) ?? []), filePath])
+  }
 
   // Collect from service definitions (Effect.Service classes, Context.Tags)
   for (const [filePath, defs] of serviceDefinitions) {
-    for (const def of defs) {
-      const files = defined.get(def.tagId) ?? []
-      files.push(filePath)
-      defined.set(def.tagId, files)
-    }
+    for (const def of defs) record(defined, def.tagId, filePath)
   }
 
   // Collect from IRs
   for (const ir of irs) {
     const filePath = ir.metadata.filePath
 
-    // Requirements
-    if (ir.root.requiredServices) {
-      for (const req of ir.root.requiredServices) {
-        const files = required.get(req.serviceId) ?? []
-        files.push(filePath)
-        required.set(req.serviceId, files)
-      }
+    for (const service of programRequirements(ir.root).ids) {
+      record(required, service, filePath)
+      consumed.add(service)
     }
-
-    // Dependencies: a layer dependency provides, anything else is required.
-    // Dependency names are canonical (`FileSystem.FileSystem`), so one already
-    // listed above under its raw id (`FileSystem`) is skipped.
-    const requiredIds = new Set(
-      (ir.root.requiredServices ?? []).map((req) => canonicalizeServiceDisplayName(req.serviceId))
-    )
+    // a layer handed to the program provides; anything else it yields is consumed
     for (const dep of ir.root.dependencies) {
-      if (!dep.isLayer && requiredIds.has(dep.name)) continue
-      const target = dep.isLayer ? provided : required
-      const files = target.get(dep.name) ?? []
-      files.push(filePath)
-      target.set(dep.name, files)
+      if (dep.isLayer) record(provided, serviceKey(dep.name), filePath)
+      else consumed.add(serviceKey(dep.name))
     }
-
     // Layers built anywhere in the program, including by factory functions
-    for (const service of collectLayerProvides(ir.root.children)) {
-      const files = provided.get(service) ?? []
-      files.push(filePath)
-      provided.set(service, files)
-    }
+    for (const service of collectLayerProvides(ir.root.children)) record(provided, serviceKey(service), filePath)
   }
 
   return {
     defined: new Map([...defined.entries()].map(([k, v]) => [k, [...new Set(v)]])),
     required: new Map([...required.entries()].map(([k, v]) => [k, [...new Set(v)]])),
-    provided: new Map([...provided.entries()].map(([k, v]) => [k, [...new Set(v)]]))
+    provided: new Map([...provided.entries()].map(([k, v]) => [k, [...new Set(v)]])),
+    consumed
   }
 }
 
@@ -189,7 +175,7 @@ const findDeadServices = (
   const dead: Array<{ service: string; files: ReadonlyArray<string> }> = []
 
   for (const [service, files] of registry.defined) {
-    if (!registry.required.has(service)) {
+    if (!registry.consumed.has(service)) {
       dead.push({ service, files })
     }
   }
@@ -224,11 +210,12 @@ const countLayerProvides = (node: { children: ReadonlyArray<StaticFlowNode> }): 
   let count = 0
 
   const visit = (n: StaticFlowNode) => {
-    if (isStaticLayerNode(n)) {
+    // Only provides: a layer node is any Layer.* call, and one `Layer.effect(...).pipe(...)` is several.
+    if (isStaticLayerNode(n) && isProvideOperation(n.operation)) {
       count++
     }
-    // Also count Effect.provide operations
-    if (n.type === "effect" && (n.callee.includes("provide") || n.callee.includes("Layer."))) {
+    // Also count Effect.provide operations, however the call is spelled
+    if (n.type === "effect" && n.callee.includes("provide")) {
       count++
     }
     const childrenOpt = getStaticChildren(n)

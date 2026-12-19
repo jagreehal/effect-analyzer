@@ -394,7 +394,7 @@ Human-readable error summary.
 
 ### `buildLayerDependencyGraph(irs)`
 
-Build a dependency graph of all layers in a set of IRs.
+Build a dependency graph of all layers in a set of IRs. Each layer records `provides`, `requires`, `makes` (built by a constructor such as `Layer.effect`), `enclosedBy` (the layer it is built into) and `source` (where you wrote the call). Edges have a `kind`: `provides`, `requires`, `merge` for the members of `Layer.merge` and `Layer.mergeAll`, and `uses` for other composition.
 
 ### `renderLayerGraphMermaid(graph)`
 
@@ -406,7 +406,7 @@ Find circular layer dependencies. Returns at most `limit` cycles (default 100), 
 
 ### `detectDiamondDependencies(graph)`
 
-Find diamond dependencies in the layer graph.
+Find services that two or more constructor layers make. A layer variable you use twice counts once, and `Layer.fresh` makes each use count.
 
 ### `findUnsatisfiedServices(graph)`
 

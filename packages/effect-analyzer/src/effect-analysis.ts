@@ -2,7 +2,7 @@
  * Effect expression analysis: pipe chains, effect calls, and domain-specific analyzers.
  */
 
-import { Effect, Option } from "effect"
+import { Effect } from "effect"
 import type {
   ArrayLiteralExpression,
   ArrowFunction,
@@ -42,8 +42,7 @@ import {
   isMatchCall,
   isScheduleCall,
   isTransformCall,
-  KNOWN_EFFECT_NAMESPACES,
-  parseServiceIdsFromContextType
+  KNOWN_EFFECT_NAMESPACES
 } from "./analysis-patterns"
 import {
   computeDisplayName,
@@ -80,10 +79,13 @@ import {
   analyzeScheduleCall,
   analyzeTimeoutCall as _analyzeTimeoutCall
 } from "./retry-timeout-analyzers"
+import { isProvideOperation, layerNodes, layerRequires, makesService } from "./service-requirements"
 import {
   classifyUseCallbackKind,
   isEffectRuntimePrimitive,
   isLikelyServiceStreamProperty,
+  isModuleNamespace,
+  isServiceTagType,
   tryResolveServicePropertyAccess
 } from "./service-type-heuristics"
 import {
@@ -92,7 +94,7 @@ import {
   analyzeStreamCall as _analyzeStreamCall
 } from "./stream-channel-sink-analyzers"
 import { loadTsMorph } from "./ts-morph-loader"
-import { extractEffectTypeSignature, extractLayerTypeSignature, extractServiceRequirements } from "./type-extractor"
+import { extractEffectTypeSignature, extractLayerServices, extractServiceRequirements } from "./type-extractor"
 import type {
   AnalysisError,
   AnalysisStats,
@@ -110,7 +112,6 @@ import type {
   StaticStreamNode,
   StaticUnknownNode
 } from "./types"
-import { getStaticChildren } from "./types"
 
 /**
  * Deferred reference to `analyzeEffectExpression` used by extracted analyzers
@@ -718,10 +719,12 @@ export const analyzeEffectExpression = (
 
     // Handle identifier references
     if (node.getKind() === SyntaxKind.Identifier) {
+      const isServiceTag = isServiceTagType(node)
       const effectNode: StaticEffectNode = {
         id: generateId(),
         type: "effect",
         callee: node.getText(),
+        ...(isServiceTag === undefined ? {} : { isServiceTag }),
         location: extractLocation(
           node,
           filePath,
@@ -1721,10 +1724,20 @@ const tryResolveServiceCall = (
   const normalizedFirstSegment = normalized.split(".")[0] ?? normalized
   if (KNOWN_EFFECT_NAMESPACES.has(normalizedFirstSegment)) return undefined
 
+  // `Repo.find(id)` on `import * as Repo` calls a module's export, not a service method.
+  if (isModuleNamespace(objExpr)) return undefined
+
   try {
     const type = objExpr.getType()
     const symbol = type.getSymbol() ?? type.getAliasSymbol()
     if (!symbol) return undefined
+    // A static call on a class by name (`Render.decode(body)`) is a service call only when the
+    // class is a tag, and every tag carries its `key`. A value that happens to be a class
+    // (`const driver = yield* DriverService`) is whatever the service handed over.
+    const named = objExpr.getSymbol()
+    const namesClass = (named?.getAliasedSymbol() ?? named)?.getDeclarations()
+      .some((declaration) => declaration.getKind() === SyntaxKind.ClassDeclaration)
+    if (namesClass === true && !type.getProperty("key")) return undefined
 
     const typeName = symbol.getName()
     // Skip anonymous structural types, built-ins, and error sentinels
@@ -1748,9 +1761,11 @@ const tryResolveServiceCall = (
 // Specific Pattern Analysis
 // =============================================================================
 
+const nonEmpty = <A>(items: ReadonlyArray<A>): ReadonlyArray<A> | undefined => items.length > 0 ? items : undefined
+
 const analyzeLayerCall = (
   call: CallExpression,
-  callee: string,
+  rawCallee: string,
   sourceFile: SourceFile,
   filePath: string,
   opts: Required<AnalyzerOptions>,
@@ -1761,6 +1776,23 @@ const analyzeLayerCall = (
     const args = call.getArguments()
     const operations: Array<StaticFlowNode> = []
     const { SyntaxKind } = loadTsMorph()
+
+    // `Layer.effect(Tag, make).pipe(Layer.provide(dep))` arrives here with the whole base call as
+    // its callee text. Operator checks on that text would read the base's arguments as operators
+    // and the pipe's first argument as the tag, so a pipe is its base followed by its arguments.
+    const callTarget = call.getExpression()
+    const pipeBase = callTarget.getKind() === SyntaxKind.PropertyAccessExpression &&
+        (callTarget as PropertyAccessExpression).getName() === "pipe"
+      ? (callTarget as PropertyAccessExpression).getExpression()
+      : undefined
+    const callee = pipeBase ? "Layer.pipe" : rawCallee
+    // The piped layer is still its base: it provides the same services, with the same lifecycle.
+    let baseLayer: StaticLayerNode | undefined
+    if (pipeBase) {
+      const base = yield* analyzeEffectExpression(pipeBase, sourceFile, filePath, opts, warnings, stats)
+      operations.push(base)
+      if (base.type === "layer") baseLayer = base
+    }
 
     if (args.length > 0 && args[0]) {
       const firstArg = args[0]
@@ -1803,7 +1835,8 @@ const analyzeLayerCall = (
     const isMerged = callee.includes("merge") || callee.includes("mergeAll")
 
     let lifecycle: LayerLifecycle | undefined
-    if (callee.includes("fresh")) lifecycle = "fresh"
+    if (baseLayer?.lifecycle) lifecycle = baseLayer.lifecycle
+    else if (callee.includes("fresh")) lifecycle = "fresh"
     else if (callee.includes("memoize")) lifecycle = "memoized"
     else if (callee.includes("scoped")) lifecycle = "scoped"
     else lifecycle = "default"
@@ -1814,7 +1847,9 @@ const analyzeLayerCall = (
     // passthrough, project, flatMap, flatten, annotateLogs, annotateSpans,
     // setConfigProvider, setClock, setTracer, locally, withSpan
 
-    const provides: Array<string> = []
+    // the Layer function alone: `Layer.provide(dep)(base)` is a call to `provide`
+    const operation = callee.replace(/^Layer\./, "").split("(")[0] ?? ""
+    const provides: Array<string> = [...(baseLayer?.provides ?? [])]
     // Helper: extract one or more tag names from an arg.
     const extractTagNames = (node: Node): Array<string> => {
       if (node.getKind() === SyntaxKind.ArrayLiteralExpression) {
@@ -1836,6 +1871,8 @@ const analyzeLayerCall = (
         // e.g. SomeService.Default → 'SomeService'
         const pae = node as PropertyAccessExpression
         const obj = pae.getExpression()
+        // `Sql.SqlClient` on a module namespace → 'SqlClient': the tag is the member
+        if (isModuleNamespace(obj) && /^[A-Z]/.test(pae.getName())) return [pae.getName()]
         if (obj.getKind() === SyntaxKind.Identifier) {
           return [(obj as Identifier).getText()]
         }
@@ -1845,75 +1882,53 @@ const analyzeLayerCall = (
     }
 
     // Layer.succeed(Tag, value) / Layer.sync(Tag, fn) / Layer.effect(Tag, eff) / Layer.scoped(Tag, eff)
-    if (
-      (callee.includes("succeed") || callee.includes("sync") ||
-        callee.includes("effect") || callee.includes("scoped") ||
-        callee.includes("scopedDiscard") || callee.includes("effectDiscard")) &&
-      args.length > 0 && args[0]
-    ) {
+    if (makesService(callee) && args[0]) {
       provides.push(...extractTagNames(args[0]))
     }
     // Layer.provide / Layer.provideMerge — method call: outerLayer.pipe(Layer.provide(innerLayer))
     // In this case, callee is Layer.provide or Layer.provideMerge
     // The first arg is the layer being provided (i.e., the dependency)
-    const isProvideCall = callee.includes("provide") && !callee.includes("provideService")
+    const isProvideCall = isProvideOperation(operation)
 
-    const requiresSet = new Set<string>()
-    // If this is Layer.provide(dep) [1-arg curried], dep's tag is what we're injecting
-    if (isProvideCall && args.length >= 1 && args[0]) {
-      for (const depName of extractTagNames(args[0])) {
-        requiresSet.add(depName)
-      }
-    }
-    // If this is Layer.provide(base, dep) [2-arg], dep is injected into base
-    if (isProvideCall && args.length >= 2 && args[1]) {
-      for (const depName of extractTagNames(args[1])) {
-        requiresSet.add(depName)
-      }
-      // The provides of the composed layer come from base (args[0])
-      const baseArg = args[0]
-      if (baseArg) provides.push(...extractTagNames(baseArg))
-    }
-    // Layer.provideService(tag, value) — provides a service inline
-    if (callee.includes("provideService") && args.length > 0 && args[0]) {
+    // Layer.provide(base, dep) [2-arg]: the composed layer provides what base (args[0]) does
+    const twoArgProvide = isProvideCall && args.length >= 2
+    if (twoArgProvide && args[0]) {
       provides.push(...extractTagNames(args[0]))
     }
-    const collectRequires = (node: StaticFlowNode): void => {
-      if (node.type === "effect") {
-        const eff = node
-        for (const req of eff.requiredServices ?? []) {
-          requiresSet.add(req.serviceId)
-        }
-        const calleeText = eff.callee ?? ""
-        if (
-          /^[A-Z][A-Za-z0-9_]*(Service|Tag)$/.test(calleeText) ||
-          calleeText.endsWith(".Tag")
-        ) {
-          requiresSet.add(calleeText)
-        }
-      } else if (node.type === "layer") {
-        const layer = node
-        for (const r of layer.requires ?? []) {
-          requiresSet.add(r)
-        }
-      }
-      const children = Option.getOrElse(getStaticChildren(node), () => [])
-      children.forEach(collectRequires)
+    // Layer.provideService(tag, value) — provides a service inline
+    if (operation === "provideService" && args[0]) {
+      provides.push(...extractTagNames(args[0]))
     }
-    operations.forEach(collectRequires)
+    // What is fed to the base: the provide steps of a pipe, or the second argument's layers.
+    const fed = pipeBase
+      ? layerNodes(operations.slice(1)).filter((op) => isProvideOperation(op.operation))
+      : twoArgProvide
+      ? layerNodes(operations.slice(1))
+      : []
+    const requiresSet = layerRequires(operations, fed, pipeBase !== undefined || twoArgProvide)
+    // `Layer.provide(dep)` on its own is a step, not a layer: it provides what it feeds to whatever
+    // it is applied to.
+    if (isProvideCall && args.length === 1 && args[0]) {
+      const fedArgs = args[0].getKind() === SyntaxKind.ArrayLiteralExpression
+        ? (args[0] as ArrayLiteralExpression).getElements()
+        : [args[0]]
+      // A layer says what it provides in its type, not its name (`FetchHttpClient.layer`, or a
+      // variable holding it). Without a type, a bare identifier is only a variable name.
+      const fedProvides = (node: Node): ReadonlyArray<string> =>
+        extractLayerServices(node)?.provides ?? (node.getKind() === SyntaxKind.Identifier ? [] : extractTagNames(node))
+      provides.push(...layerNodes(operations).flatMap((layer) => layer.provides ?? []), ...fedArgs.flatMap(fedProvides))
+    }
+    // provideMerge also passes on what was fed in
+    const merged = pipeBase
+      ? fed.filter((op) => op.operation === "provideMerge")
+      : operation === "provideMerge"
+      ? fed
+      : []
+    provides.push(...merged.flatMap((layer) => layer.provides ?? []))
 
-    // Fallback: Layer type RIn extraction when requires is empty (GAP Layer requires)
-    if (requiresSet.size === 0) {
-      // Type extraction can fail; an empty requires set is the fallback.
-      // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- failure is swallowed below
-      yield* Effect.try(() => {
-        const layerSig = extractLayerTypeSignature(call)
-        if (layerSig?.requiredType && layerSig.requiredType !== "never") {
-          const ids = parseServiceIdsFromContextType(layerSig.requiredType)
-          ids.forEach((id) => requiresSet.add(id))
-        }
-      }).pipe(Effect.ignore)
-    }
+    // The layer's own type, where it resolves, says what it provides and requires; the reading of
+    // the call above is the fallback.
+    const fromType = extractLayerServices(call)
 
     // Extract a semantic name for utility Layer ops
     const layerOpName = callee.replace(/^Layer\./, "").replace(/^[a-zA-Z]+\./, "")
@@ -1965,8 +1980,9 @@ const analyzeLayerCall = (
       name: layerName,
       operations,
       isMerged,
-      provides: provides.length > 0 ? provides : undefined,
-      requires: requiresSet.size > 0 ? Array.from(requiresSet).sort() : undefined,
+      operation,
+      provides: nonEmpty(fromType?.provides ?? [...new Set(provides)]),
+      requires: nonEmpty(Array.from(fromType?.requires ?? requiresSet).sort()),
       lifecycle,
       ...(isMemoMap ? { isMemoMap: true } : {}),
       location: extractLocation(

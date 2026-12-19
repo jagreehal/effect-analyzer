@@ -8,8 +8,11 @@ const layer = (id: string, provides: Array<string>, requires: Array<string>): La
   id,
   provides,
   requires,
+  enclosedBy: undefined,
   lifecycle: "default",
   isMerged: false,
+  makes: true,
+  source: id,
   operationLayerIds: []
 })
 

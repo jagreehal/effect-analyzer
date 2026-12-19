@@ -1,13 +1,9 @@
-import { buildLayerDependencyGraph } from "../layer-graph"
+import { escapeMermaidLabel } from "../analysis-utils"
+import { buildLayerDependencyGraph, mermaidIds } from "../layer-graph"
 import type { StaticEffectIR } from "../types"
 
 interface LayersOptions {
   readonly direction?: "TB" | "LR" | "BT" | "RL"
-}
-
-/** Sanitize an ID for use as a Mermaid node identifier. */
-function sanitizeId(id: string): string {
-  return id.replace(/[^a-zA-Z0-9_]/g, "_")
 }
 
 /**
@@ -26,6 +22,7 @@ export function renderLayersMermaid(
 ): string {
   const direction = options.direction ?? "TB"
   const graph = buildLayerDependencyGraph(ir)
+  const sanitizeId = mermaidIds()
 
   if (graph.layers.length === 0) {
     return `flowchart ${direction}\n  NoLayers((No layers))`
@@ -54,7 +51,7 @@ export function renderLayersMermaid(
 
   // Service nodes: hexagons
   for (const svc of allServices) {
-    lines.push(`  ${sanitizeId(svc)}{{"${svc}"}}`)
+    lines.push(`  ${sanitizeId(svc)}{{"${escapeMermaidLabel(svc)}"}}`)
   }
 
   // Edges
@@ -66,7 +63,7 @@ export function renderLayersMermaid(
     } else if (edge.kind === "requires") {
       lines.push(`  ${from} -.->|requires| ${to}`)
     } else {
-      lines.push(`  ${from} -->|merge| ${to}`)
+      lines.push(`  ${from} -->|${edge.kind}| ${to}`)
     }
   }
 

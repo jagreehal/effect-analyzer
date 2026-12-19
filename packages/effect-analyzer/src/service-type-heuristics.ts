@@ -10,7 +10,7 @@
  * Behaviour is preserved exactly.
  */
 
-import type { ArrowFunction, FunctionExpression, PropertyAccessExpression } from "ts-morph"
+import type { ArrowFunction, FunctionExpression, Node, PropertyAccessExpression } from "ts-morph"
 import { BUILT_IN_TYPE_NAMES, KNOWN_EFFECT_NAMESPACES } from "./analysis-patterns"
 import type { StaticEffectNode } from "./types"
 
@@ -55,6 +55,34 @@ const inferServiceTypeFromObjectName = (objectName: string): string | undefined 
   return inferred
 }
 
+/**
+ * Is this expression a module namespace, as `HttpClient` is in `HttpClient.HttpClient` under
+ * `import { HttpClient } from "effect/http"` or `import * as HttpClient`? TypeScript names a
+ * module's symbol by its quoted file path, so reading that name as a service name gives a path.
+ */
+export const isModuleNamespace = (expr: Node): boolean => {
+  try {
+    return expr.getType().getSymbol()?.getName().startsWith("\"") === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Whether an expression is a service tag, where its type says. A tag carries its `key`. A class
+ * without one may be a tag whose base did not resolve, so only a value that is neither is known
+ * not to be one. Undefined leaves the caller to guess from the name.
+ */
+export const isServiceTagType = (expr: Node): boolean | undefined => {
+  try {
+    const type = expr.getType()
+    if (type.getProperty("key") !== undefined) return true
+    return type.isAny() || type.isUnknown() || type.getConstructSignatures().length > 0 ? undefined : false
+  } catch {
+    return undefined
+  }
+}
+
 export const tryResolveServicePropertyAccess = (
   node: PropertyAccessExpression
 ): StaticEffectNode["serviceCall"] => {
@@ -63,11 +91,20 @@ export const tryResolveServicePropertyAccess = (
   const firstSegment = objectName.split(".")[0] ?? objectName
   const fallback = inferServiceTypeFromObjectName(objectName)
   if (KNOWN_EFFECT_NAMESPACES.has(firstSegment)) return undefined
+  // `this.ready` reads the class's own member, not a service's.
+  if (objectName === "this") return undefined
 
   try {
     const type = node.getExpression().getType()
     const symbol = type.getSymbol() ?? type.getAliasSymbol()
     if (!symbol) return fallback ? { serviceType: fallback, methodName, objectName } : undefined
+    // `Ns.Tag`: the service is the member the namespace exports. Tags are PascalCase; a
+    // lower-case member (`Repo.findAll`) is a plain export, not a service.
+    if (isModuleNamespace(node.getExpression())) {
+      return (isServiceTagType(node) ?? /^[A-Z]/.test(methodName))
+        ? { serviceType: methodName, methodName, objectName }
+        : undefined
+    }
     const typeName = normalizeInferredServiceType(symbol.getName())
     if (
       !typeName ||

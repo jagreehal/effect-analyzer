@@ -212,9 +212,11 @@ const clientLayer = Layer.succeed(RpcClient, { call: () => {} }).pipe(
     const layer = ir ? findFirstByType(ir.root.children, "layer") : undefined
     expect(layer?.type).toBe("layer")
     if (layer?.type === "layer") {
-      const req = new Set(layer.requires ?? [])
-      expect(req.has("FetchHttpClient")).toBe(true)
-      expect(req.has("RpcSerialization")).toBe(true)
+      // The provide step feeds both services in; the composed layer does not require them.
+      const provide = layer.operations.find((op) => op.type === "layer" && op.operation === "provide")
+      expect(provide?.type === "layer" ? provide.provides : undefined).toEqual(["FetchHttpClient", "RpcSerialization"])
+      expect(layer.requires).toBeUndefined()
+      expect(layer.provides).toEqual(["RpcClient"])
     }
   })
 
@@ -266,9 +268,9 @@ export const clientLayer = RpcClient.layerProtocolHttp({ url: "/api/rpc/" }).pip
       const provided = pipe.transformations.find((t) => t.type === "layer")
       expect(provided?.type).toBe("layer")
       if (provided?.type === "layer") {
-        const req = new Set(provided.requires ?? [])
-        expect(req.has("FetchHttpClient")).toBe(true)
-        expect(req.has("RpcSerialization")).toBe(true)
+        // a provide step provides what it feeds in
+        expect(provided.provides).toEqual(["FetchHttpClient", "RpcSerialization"])
+        expect(provided.requires).toBeUndefined()
       }
     }
   })
