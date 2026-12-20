@@ -1,5 +1,11 @@
 # effect-analyzer
 
+## 4.5.0
+
+### Minor Changes
+
+- 9eff198: `--format mermaid-layers` draws the layers you define, with the `Layer.*` calls inside each folded into it and a `uses` or `merge` edge between layers. `--detail verbose` draws each call.
+
 ## 4.4.7
 
 ### Patch Changes
