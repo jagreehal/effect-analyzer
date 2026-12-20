@@ -1,5 +1,11 @@
 # effect-analyzer-docs
 
+## 0.0.12
+
+### Patch Changes
+
+- 4a56811: Update dependencies, including `@effect/tsgo` 0.79.0 and TypeScript 7.1.2.
+
 ## 0.0.11
 
 ### Patch Changes
