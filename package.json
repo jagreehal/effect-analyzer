@@ -23,8 +23,8 @@
     "release": "pnpm build && changeset publish"
   },
   "devDependencies": {
-    "@changesets/cli": "^3.1.0",
-    "dprint": "^0.66.3",
-    "turbo": "^2.11.14"
+    "@changesets/cli": "^3.2.0",
+    "dprint": "^0.67.1",
+    "turbo": "^2.11.17"
   }
 }
