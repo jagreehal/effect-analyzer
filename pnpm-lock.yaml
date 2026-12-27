@@ -216,7 +216,7 @@ importers:
         version: 0.79.0
       '@statelyai/graph':
         specifier: 2.7.1
-        version: 2.7.1(cytoscape@3.35.1)(d3-force@3.0.1)(d3-hierarchy@3.1.3)(elkjs@0.12.2)(xstate@6.0.0-beta.13)(zod@4.6.7)
+        version: 2.7.1(cytoscape@3.35.1)(d3-force@3.0.1)(d3-hierarchy@3.1.3)(elkjs@0.12.2)(xstate@6.0.0-beta.14)(zod@4.6.7)
       semver:
         specifier: 7.8.6
         version: 7.8.6
@@ -253,7 +253,7 @@ importers:
         version: 7.8.0
       '@xstate/effect':
         specifier: 1.0.0-beta.6
-        version: 1.0.0-beta.6(effect@4.2.1)(xstate@6.0.0-beta.13)
+        version: 1.0.0-beta.6(effect@4.2.1)(xstate@6.0.0-beta.14)
       effect:
         specifier: 4.2.1
         version: 4.2.1
@@ -270,8 +270,8 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))
       xstate:
-        specifier: 6.0.0-beta.13
-        version: 6.0.0-beta.13
+        specifier: 6.0.0-beta.14
+        version: 6.0.0-beta.14
     optionalDependencies:
       '@modelcontextprotocol/server':
         specifier: ^2.6.0
@@ -4371,8 +4371,8 @@ packages:
     engines: {node: '>=20.11'}
     hasBin: true
 
-  xstate@6.0.0-beta.13:
-    resolution: {integrity: sha512-RyoiIi6WhouQLkiIR4tyxaZwJAXFE7gayDE4j3q/cv1H3vXCPrivtLu35h7hivJ2lccsM+RfEuhnOqXStDQjMw==}
+  xstate@6.0.0-beta.14:
+    resolution: {integrity: sha512-HrnIZ9nrvwQDJsWwIg3sZ7Twu3keNvVTk3Jnz4mYlpsB1ATkiyc5H+XBcg04+M+kwK7u1ZGCrE64iF2eOvHw1g==}
     hasBin: true
 
   xxhash-wasm@1.1.0:
@@ -5915,13 +5915,13 @@ snapshots:
 
   '@sindresorhus/merge-streams@4.0.0': {}
 
-  '@statelyai/graph@2.7.1(cytoscape@3.35.1)(d3-force@3.0.1)(d3-hierarchy@3.1.3)(elkjs@0.12.2)(xstate@6.0.0-beta.13)(zod@4.6.7)':
+  '@statelyai/graph@2.7.1(cytoscape@3.35.1)(d3-force@3.0.1)(d3-hierarchy@3.1.3)(elkjs@0.12.2)(xstate@6.0.0-beta.14)(zod@4.6.7)':
     optionalDependencies:
       cytoscape: 3.35.1
       d3-force: 3.0.1
       d3-hierarchy: 3.1.3
       elkjs: 0.12.2
-      xstate: 6.0.0-beta.13
+      xstate: 6.0.0-beta.14
       zod: 4.6.7
 
   '@stryker-mutator/api@10.2.0':
@@ -6280,10 +6280,10 @@ snapshots:
 
   '@vitest/spy@5.1.2': {}
 
-  '@xstate/effect@1.0.0-beta.6(effect@4.2.1)(xstate@6.0.0-beta.13)':
+  '@xstate/effect@1.0.0-beta.6(effect@4.2.1)(xstate@6.0.0-beta.14)':
     dependencies:
       effect: 4.2.1
-      xstate: 6.0.0-beta.13
+      xstate: 6.0.0-beta.14
 
   acorn@8.19.2: {}
 
@@ -8364,7 +8364,7 @@ snapshots:
 
   why-is-node-running@3.2.1: {}
 
-  xstate@6.0.0-beta.13: {}
+  xstate@6.0.0-beta.14: {}
 
   xxhash-wasm@1.1.0: {}
 
