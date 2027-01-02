@@ -1,5 +1,11 @@
 # effect-analyzer-docs
 
+## 0.0.13
+
+### Patch Changes
+
+- 734bc9f: Update the live statecharts to autovisualizer 0.13.0: each chart fits its content, with a new look and one toolbar.
+
 ## 0.0.12
 
 ### Patch Changes
