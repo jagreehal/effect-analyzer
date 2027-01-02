@@ -125,7 +125,7 @@
     "@types/node": "^26.6.12",
     "@types/semver": "7.8.0",
     "@xstate/effect": "1.0.0-beta.6",
-    "effect": "4.2.1",
+    "effect": "4.2.3",
     "oxlint": "1.98.0",
     "oxlint-tsgolint": "7.1.2000",
     "ts-morph": "^28.0.0",
